@@ -95,7 +95,7 @@ interface FakeUi {
 	workingVisible: boolean | undefined;
 	notices: string[];
 	overlay: unknown;
-	overlayView: { render(width: number): string[]; handleInput(data: string): void } | undefined;
+	overlayView: { render(width: number): string[]; handleInput(data: string): void; handleMouse?(event: TuiMouseEvent): { handled?: boolean } | undefined } | undefined;
 	closeOverlay: (() => void) | undefined;
 	customOptions?: unknown[];
 }
@@ -5487,6 +5487,141 @@ test("customize Editor rows preview global preference without applying until Ent
 	ui.overlayView!.handleInput("\x1b"); await pending;
 });
 
+test("customize Layout creates and renames multiple custom sidebar tabs", async (t) => {
+	const home = scopedDoubleEscCancelConfigHome(t);
+	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "on", gitHistory: "on", diff: "on", tree: "on", profile: "on", mem: "on", memLocal: "on", memCloud: "on", stats: "on" }));
+	async function open() {
+		const { pi, commands, handlers } = fakePi();
+		gentleShell(pi, { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" }, { resolveWorktree: () => undefined });
+		const { ctx, ui, overlayReady } = fakeContext();
+		await fire(handlers, "session_start", ctx);
+		const root = new VStack([{ component: { render: () => ["TRANSCRIPT"], invalidate() {} }, basis: 0, grow: 1 }]);
+		const host = { mode: "fullscreen", terminal: { rows: 24, columns: 160 }, layoutRoot: root, requestRender() {} };
+		const footer = (ui.footerFactory as (host: unknown, theme: ShellBarTheme, data: unknown) => { dispose(): void })(host, plainTheme, { getGitBranch: () => "main", getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} });
+		t.after(async () => { footer.dispose(); await fire(handlers, "session_shutdown", ctx); });
+		const frame = () => renderLayoutFrame(root, 160, 24, () => {});
+		const boxes = (box: LayoutBox): LayoutBox[] => [box, ...box.children.flatMap(boxes)];
+		const click = (label: string) => {
+			for (const { component, rect } of boxes(frame().root)) {
+				const x = stripAnsi(component.render(rect.width)[0] ?? "").indexOf(label);
+				if (x < 0 || !component.handleMouse) continue;
+				if (component.handleMouse({ type: "click", button: "left", x, y: 0, screenX: rect.x + x, screenY: rect.y, width: rect.width, height: rect.height, shift: false, alt: false, ctrl: false })?.handled) return true;
+			}
+			return false;
+		};
+		const pending = commands.get("gentle:customize")!.handler("", ctx);
+		await overlayReady;
+		await customizeAction(ui, "Tabs: shown");
+		assert.ok(findCustomizeRow(ui, "Configure tabs"));
+		ui.overlayView!.handleInput("\r");
+		return { ui, pending, click, rail: () => stripAnsi(frame().lines.join("\n")) };
+	}
+	const { ui, pending, click, rail } = await open();
+	const stale = await open();
+	const builtIns = readFileSync(join(home, "sidebar-tabs.json"), "utf8");
+	const view = ui.overlayView!;
+	assert.ok(findCustomizeRow(ui, "MAIN: on"));
+	view.handleInput("\x1b[C");
+	assert.match(view.render(90).join("\n"), /MAIN\s+● on\s+› off/);
+	assert.equal(readFileSync(join(home, "sidebar-tabs.json"), "utf8"), builtIns);
+	view.handleInput("\x1b[C");
+	assert.match(view.render(90).join("\n"), /▸ Add custom tab/);
+	view.handleInput("\x1b[D");
+	assert.match(view.render(90).join("\n"), /▸ MAIN/);
+	assert.equal(readFileSync(join(home, "sidebar-tabs.json"), "utf8"), builtIns);
+	view.handleInput("\t");
+	assert.match(view.render(90).join("\n"), /▸ Add custom tab/);
+	view.handleInput("\r");
+	view.handleInput("\x1b");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(existsSync(join(home, "sidebar-custom-tab.json")), false);
+	view.handleInput("\r");
+	for (const key of "Music") view.handleInput(key);
+	view.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.match(view.render(90).join("\n"), /\bMUS[^\n]*\n[^\n]*● on\s+○ off/);
+	assert.match(rail(), /MAIN.*GIT.*MUS/);
+	const saved = readFileSync(join(home, "sidebar-custom-tab.json"), "utf8");
+	assert.ok(findCustomizeRow(stale.ui, "Add custom tab"));
+	const staleView = stale.ui.overlayView!;
+	staleView.handleInput("\r");
+	for (const key of "Video") staleView.handleInput(key);
+	staleView.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(readFileSync(join(home, "sidebar-custom-tab.json"), "utf8"), saved);
+	assert.match(stale.ui.notices.map(String).join("\n"), /Custom tabs changed/);
+	assert.match(staleView.render(90).join("\n"), /\bMUS[^\n]*\n[^\n]*● on\s+○ off/);
+	staleView.handleInput("\x1b"); staleView.handleInput("\x1b"); await stale.pending;
+	assert.ok(click("MUS"));
+	assert.match(rail(), /No content assigned\./);
+	assert.ok(findCustomizeRow(ui, "MUS: on"));
+	view.handleInput("r");
+	for (let i = 0; i < 3; i++) view.handleInput("\x7f");
+	for (const key of "video") view.handleInput(key);
+	view.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.match(view.render(90).join("\n"), /\bVID[^\n]*\n[^\n]*● on\s+○ off/);
+	assert.match(rail(), /MAIN.*GIT.*VID/);
+	assert.match(rail(), /No content assigned\./, "renaming keeps the custom tab selected");
+	for (const name of ["yt", "abc", "mix"]) {
+		assert.ok(findCustomizeRow(ui, "Add custom tab"));
+		view.handleInput("\r");
+		for (const key of name) view.handleInput(key);
+		view.handleInput("\r");
+		await new Promise(resolve => setImmediate(resolve));
+	}
+	const wideLines = view.render(90).map(stripAnsi);
+	const y = wideLines.findIndex(line => /\bYT\s*│$/.test(line));
+	const x = wideLines[y]!.indexOf("YT");
+	assert.ok(view.handleMouse?.({ type: "click", button: "left", x, y, screenX: x, screenY: y, width: 90, height: wideLines.length, shift: false, alt: false, ctrl: false })?.handled);
+	assert.match(view.render(90).join("\n"), /Custom tab name/);
+	view.handleInput("\x1b");
+	await new Promise(resolve => setImmediate(resolve));
+	const wide = view.render(90).join("\n");
+	assert.match(wide, /MAIN.*Custom tabs/);
+	assert.doesNotMatch(wide, /\b(?:VID|YT|ABC|MIX)\s+[●○›] on/);
+	const narrow = view.render(58).join("\n");
+	assert.doesNotMatch(narrow, /MAIN.*Custom tabs/);
+	assert.match(narrow, /Custom tabs[\s\S]*VID[^\n]*\n[^\n]*● on/);
+	view.render(90);
+	assert.match(rail(), /MAIN.*GIT.*TREE.*PROF.*MEM.*STAT.*VID.*YT.*ABC.*MIX/);
+	for (const label of ["VID", "YT", "ABC", "MIX"]) assert.ok(click(label));
+	assert.ok(click("MAIN"));
+	assert.doesNotMatch(rail(), /No content assigned\./);
+	assert.equal(readFileSync(join(home, "sidebar-tabs.json"), "utf8"), builtIns);
+	view.handleInput("\x1b"); view.handleInput("\x1b"); await pending;
+	const fresh = await open();
+	const reloaded = fresh.ui.overlayView!.render(90).join("\n");
+	for (const label of ["VID", "YT", "ABC", "MIX"]) assert.match(reloaded, new RegExp(`${label}[^\\n]*\\n[^\\n]*● on\\s+○ off`));
+	assert.doesNotMatch(reloaded, /Add custom tab/);
+	assert.ok(fresh.click("VID"));
+	const toggle = async (ui: FakeUi, name: string, hide: boolean) => {
+		assert.ok(findCustomizeRow(ui, `${name}: ${hide ? "off" : "on"}`));
+		ui.overlayView!.handleInput("\r");
+		await new Promise(resolve => setImmediate(resolve));
+		assert.match(ui.overlayView!.render(90).join("\n"), new RegExp(`${name}[^\\n]*\\n[^\\n]*${hide ? "○ on\\s+● off" : "● on\\s+○ off"}`));
+	};
+	for (const name of ["VID", "YT"]) await toggle(fresh.ui, name, true);
+	assert.doesNotMatch(fresh.rail(), /\b(?:VID|YT)\b/);
+	assert.doesNotMatch(fresh.rail(), /No content assigned\./);
+	assert.match(fresh.rail(), /ABC.*MIX/);
+	const hidden = await open();
+	assert.doesNotMatch(hidden.rail(), /\b(?:VID|YT)\b/);
+	const savedHiddenTabs = readFileSync(join(home, "sidebar-custom-tab.json"), "utf8");
+	assert.ok(findCustomizeRow(hidden.ui, "VID: off"));
+	hidden.ui.overlayView!.handleInput("\x1b[D");
+	assert.match(hidden.ui.overlayView!.render(90).join("\n"), /VID[^\n]*\n[^\n]*› on\s+● off/);
+	assert.equal(readFileSync(join(home, "sidebar-custom-tab.json"), "utf8"), savedHiddenTabs);
+	hidden.ui.overlayView!.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.match(hidden.rail(), /VID.*ABC.*MIX/);
+	await toggle(hidden.ui, "YT", false);
+	assert.match(hidden.rail(), /VID.*YT.*ABC.*MIX/);
+	assert.doesNotMatch(hidden.ui.overlayView!.render(90).join("\n"), /Add custom tab/);
+	hidden.ui.overlayView!.handleInput("\x1b"); hidden.ui.overlayView!.handleInput("\x1b"); await hidden.pending;
+	fresh.ui.overlayView!.handleInput("\x1b"); fresh.ui.overlayView!.handleInput("\x1b"); await fresh.pending;
+});
+
 test("customize Layout persists global Tabs and preserves Task summary", async (t) => {
 	const home = scopedDoubleEscCancelConfigHome(t);
 	const { pi, commands } = fakePi();
@@ -5527,8 +5662,14 @@ test("customize Layout persists global Tabs and preserves Task summary", async (
 	ui.overlayView!.handleInput("\x1b[A"); ui.overlayView!.handleInput("\x1b[A"); ui.overlayView!.handleInput("\x1b[A");
 	ui.overlayView!.handleInput("\x1b[C");
 	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(JSON.parse(readFileSync(join(home, "sidebar-tabs.json"), "utf8")).main, "on");
+	ui.overlayView!.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(JSON.parse(readFileSync(join(home, "sidebar-tabs.json"), "utf8")).main, "off");
 	ui.overlayView!.handleInput("\x1b[B"); ui.overlayView!.handleInput("\x1b[C");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(JSON.parse(readFileSync(join(home, "sidebar-tabs.json"), "utf8")).git, "on");
+	ui.overlayView!.handleInput("\r");
 	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(JSON.parse(readFileSync(join(home, "sidebar-tabs.json"), "utf8")).git, "off");
 	assert.doesNotMatch(ui.overlayView!.render(90).join("\n"), /\[x\] Git history|\[x\] Diff/);

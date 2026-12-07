@@ -108,6 +108,8 @@ export interface CustomizeRow {
 	category?: CustomizeCategory;
 	label: string | (() => string);
 	children?: CustomizeRow[];
+	/** A child row shown in the right column when its editor is wide enough. */
+	secondary?: boolean;
 	inert?: boolean;
 	indent?: number;
 	/** Read-only representation of the highlighted choice, never an application; `sample` may span lines. */
@@ -117,7 +119,7 @@ export interface CustomizeRow {
 	 * line with their values inline. Layout choices apply on ←/→; set applyOnMove
 	 * to false for preview-first, permission or privacy settings that need Enter.
 	 */
-	choice?: { setting: string; value: string; current(): boolean; hint?: string; applyOnMove?: boolean };
+	choice?: { setting: string; value: string; current(): boolean; hint?: string; applyOnMove?: boolean; hideSettingName?: boolean };
 	/** When present and it returns false the row is hidden from its category; an exception fails closed. */
 	visible?: () => boolean;
 	/** Audio-footer hint for this row; omitted rows use the category default (never advertising `f WAV`). */
@@ -554,7 +556,17 @@ export class VisualCustomizeView {
 		// selected the panel must consume it instead of opening visual profiles.
 		if (matchesKey(data, "p") && this.pane === "controls" && (this.categories[this.categoryIndex] ?? "Settings") === "Notifications") { this.options.requestRender(); return; }
 		if (!this.childRows && this.options.profiles && matchesKey(data, "p")) { this.openProfiles(); return; }
-		if (this.childRows && matchesKey(data, Key.tab)) return;
+		if (this.childRows && matchesKey(data, Key.tab)) {
+			const rows = this.categoryRows();
+			if (this.mainWidth >= 72 && rows.some(row => row.secondary)) {
+				const category = this.categories[this.categoryIndex]!;
+				const current = rows[this.controls.get(category) ?? 0];
+				const other = this.lineEntries(rows).find(entry => !rows[entry.first]?.inert && Boolean(rows[entry.first]?.secondary) !== Boolean(current?.secondary));
+				if (other) this.controls.set(category, this.landOn(rows, other));
+				this.options.requestRender();
+			}
+			return;
+		}
 		if (!length) return;
 		const entries = this.lineEntries(rows);
 		const line = this.lineOf(entries, this.selected);
@@ -563,7 +575,15 @@ export class VisualCustomizeView {
 		// Walk inline values; live choices apply immediately, deferred choices wait for Enter.
 		// Moving left past the first value returns to the categories.
 		const step = this.pane === "controls" && entry?.setting ? matchesKey(data, Key.left) ? -1 : matchesKey(data, Key.right) ? 1 : 0 : 0;
-		if (step === -1 && this.selected === entry!.first) { if (!this.childRows) this.pane = "categories"; }
+		const selectedRow = rows[this.selected];
+		const splitChild = this.childRows && this.mainWidth >= 72 && rows.some(row => row.secondary);
+		const crossColumn = splitChild && this.pane === "controls" && this.controlsShown() && !this.busy && (
+			selectedRow?.secondary ? matchesKey(data, Key.left) && (!entry?.setting || this.selected === entry.first) : matchesKey(data, Key.right) && (!entry?.setting || this.selected === entry.first + entry.count - 1)
+		);
+		if (crossColumn) {
+			const target = entries.find(candidate => !rows[candidate.first]?.inert && Boolean(rows[candidate.first]?.secondary) !== Boolean(selectedRow?.secondary));
+			if (target) this.controls.set(category, this.landOn(rows, target));
+		} else if (step === -1 && this.selected === entry!.first) { if (!this.childRows) this.pane = "categories"; }
 		else if (step) {
 			const next = this.selected + step;
 			// Same guard as Enter: never apply a value the card is too small to show.
@@ -597,7 +617,7 @@ export class VisualCustomizeView {
 		const choices = rows.slice(entry.first, entry.first + entry.count).map(row => row.choice!);
 		const isCurrent = (choice: NonNullable<CustomizeRow["choice"]>) => { try { return choice.current(); } catch { return false; } };
 		const name = sanitizeTerminalText(entry.setting!);
-		const lead = `${name}${" ".repeat(Math.max(0, nameWidth - visibleWidth(name)))}  `;
+		const lead = choices[0]?.hideSettingName ? "  " : `${name}${" ".repeat(Math.max(0, nameWidth - visibleWidth(name)))}  `;
 		const shown = focused ? rows[this.selected]?.choice ?? choices[0]! : choices.find(isCurrent) ?? choices[0]!;
 		// ● marks the current value; on the focused line › marks the cursor when it is elsewhere.
 		const mark = (choice: NonNullable<CustomizeRow["choice"]>) => {
@@ -655,7 +675,8 @@ export class VisualCustomizeView {
 		const rows = this.categoryRows();
 		const narrow = width < 60;
 		const navOnly = narrow && this.pane === "categories" && this.categories.length > 1;
-		const leftWidth = narrow ? 0 : Math.min(20, Math.max(14, Math.floor(inner * 0.28)));
+		const splitChild = Boolean(this.childRows && width >= 72 && rows.some(row => row.secondary));
+		const leftWidth = splitChild ? Math.floor((inner - 3) / 2) : narrow ? 0 : Math.min(20, Math.max(14, Math.floor(inner * 0.28)));
 		const rightWidth = inner - leftWidth - (leftWidth ? 3 : 0);
 		const previewLines = height >= 18 ? 6 : height >= 11 ? 3 : height >= 8 ? 1 : 0;
 		const showHeading = height >= 6;
@@ -669,7 +690,7 @@ export class VisualCustomizeView {
 		const focusedSetting = this.pane === "controls" && entries[line]?.setting ? rows[this.selected]?.choice : undefined;
 		const position = navOnly ? this.categoryIndex : line;
 		const listLength = navOnly ? this.categories.length : entries.length;
-		const nameWidth = Math.min(20, Math.max(0, ...entries.map(entry => entry.setting ? visibleWidth(entry.setting) : 0)));
+		const nameWidth = Math.min(20, Math.max(0, ...entries.map(entry => entry.setting && !rows[entry.first]?.choice?.hideSettingName ? visibleWidth(entry.setting) : 0)));
 		const start = Math.min(Math.max(0, position - contentHeight + 1), Math.max(0, listLength - contentHeight));
 		const navStart = Math.min(Math.max(0, this.categoryIndex - contentHeight + 1), Math.max(0, this.categories.length - contentHeight));
 		const paint = (text: string, size: number, role = "text") => {
@@ -696,38 +717,53 @@ export class VisualCustomizeView {
 			this.controls.set(category, index);
 			if (apply) this.activateRow(rows[index]!);
 		};
-		// Commands uses a header, grouped section labels, whitespace and a footer.
-		if (showHeading) lines.push(join(leftWidth ? paint("CATEGORIES", leftWidth, "accent") : "", paint(heading, rightWidth, "accent")));
-		if (showTopGap) lines.push("");
-		for (let i = 0; i < contentHeight; i++) {
-			const nav = this.categories[navStart + i];
-			const left = nav ? renderPaletteSelection(nav, leftWidth, navStart + i === this.categoryIndex, this.pane === "categories" ? this.options.theme : { fg: this.options.theme.fg.bind(this.options.theme) }) : "";
-			const entry = navOnly ? undefined : entries[start + i];
+		const paintEntry = (entry: LineEntry | undefined, size: number, x: number, y: number, focused: boolean) => {
 			const row = entry ? rows[entry.first] : undefined;
-			const item = navOnly ? this.categories[start + i] : row ? typeof row.label === "function" ? row.label() : row.label : undefined;
-			const rowTheme = navOnly || this.pane === "controls" ? this.options.theme : { fg: this.options.theme.fg.bind(this.options.theme) };
-			const setting = entry?.setting ? this.renderSettingLine(rows, entry, rightWidth, nameWidth, start + i === position, rowTheme) : undefined;
-			const focused = start + i === position;
+			const item = row ? typeof row.label === "function" ? row.label() : row.label : undefined;
+			const rowTheme = this.pane === "controls" ? this.options.theme : { fg: this.options.theme.fg.bind(this.options.theme) };
+			const setting = entry?.setting ? this.renderSettingLine(rows, entry, size, nameWidth, focused, rowTheme) : undefined;
 			const nestedTheme = row?.indent ? { ...rowTheme, fg: (role: string, text: string) => rowTheme.fg(role === "text" ? (focused ? "text" : "muted") : role, text) } : rowTheme;
-			const right = setting?.text ?? (item ? renderPaletteSelection(`${" ".repeat(Math.min(8, Math.max(0, row?.indent ?? 0)))}${item}`, rightWidth, focused, nestedTheme) : rows.length ? "" : paint("No settings available", rightWidth, "muted"));
-			const y = lines.length + 1; // card adds its top border
-			const rightX = 2 + (leftWidth ? leftWidth + 3 : 0);
-			if (leftWidth && nav) categoryHit(nav, navStart + i, 4, y, leftWidth - 2);
-			if (navOnly && item) categoryHit(item, start + i, rightX + 2, y, rightWidth - 2);
-			else if (!modal && entry && row) {
+			const text = setting?.text ?? (item ? row?.inert && row.secondary ? paint(`  ${item}`, size, "accent") : renderPaletteSelection(`${" ".repeat(Math.min(8, Math.max(0, row?.indent ?? 0)))}${item}`, size, focused, nestedTheme) : rows.length ? "" : paint("No settings available", size, "muted"));
+			if (!modal && entry && row) {
 				if (setting) {
-					if (setting.nameEnd > 2) hits.push({ id: `setting:${entry.first}`, x: rightX + 2, end: rightX + setting.nameEnd, y, activate: () => select(this.landOn(rows, entry), false) });
-					for (const span of setting.spans) hits.push({ id: `choice:${entry.first}:${span.index}:${span.step ?? 0}`, x: rightX + span.start, end: rightX + span.end, y, activate: () => {
+					if (setting.nameEnd > 2) hits.push({ id: `setting:${entry.first}`, x: x + 2, end: x + setting.nameEnd, y, activate: () => select(this.landOn(rows, entry), false) });
+					for (const span of setting.spans) hits.push({ id: `choice:${entry.first}:${span.index}:${span.step ?? 0}`, x: x + span.start, end: x + span.end, y, activate: () => {
 						if (this.busy) return;
 						select(entry.first + span.index, span.step === undefined);
 						if (span.step) this.handleInput(span.step < 0 ? "\x1b[D" : "\x1b[C");
 					} });
 				} else if (!row.inert) {
-					const end = rightX + visibleWidth(stripAnsi(right).trimEnd());
-					if (end > rightX + 2) hits.push({ id: `row:${entry.first}`, x: rightX + 2, end, y, activate: () => select(entry.first, true) });
+					const end = x + visibleWidth(stripAnsi(text).trimEnd());
+					if (end > x + 2) hits.push({ id: `row:${entry.first}`, x: x + 2, end, y, activate: () => select(entry.first, true) });
 				}
 			}
-			lines.push(join(left, right));
+			return text;
+		};
+		const column = (secondary: boolean) => {
+			const group = entries.filter(entry => Boolean(rows[entry.first]?.secondary) === secondary);
+			const position = group.indexOf(entries[line]!);
+			const offset = Math.min(Math.max(0, position - contentHeight + 1), Math.max(0, group.length - contentHeight));
+			return group.slice(offset, offset + contentHeight);
+		};
+		const builtIns = splitChild ? column(false) : [];
+		const custom = splitChild ? column(true) : [];
+		if (showHeading) lines.push(splitChild ? paint(heading, inner, "accent") : join(leftWidth ? paint("CATEGORIES", leftWidth, "accent") : "", paint(heading, rightWidth, "accent")));
+		if (showTopGap) lines.push("");
+		for (let i = 0; i < contentHeight; i++) {
+			const y = lines.length + 1; // card adds its top border
+			const rightX = 2 + (leftWidth ? leftWidth + 3 : 0);
+			if (splitChild) {
+				lines.push(join(paintEntry(builtIns[i], leftWidth, 2, y, builtIns[i] === entries[line]), paintEntry(custom[i], rightWidth, rightX, y, custom[i] === entries[line])));
+				continue;
+			}
+			const nav = this.categories[navStart + i];
+			const left = nav ? renderPaletteSelection(nav, leftWidth, navStart + i === this.categoryIndex, this.pane === "categories" ? this.options.theme : { fg: this.options.theme.fg.bind(this.options.theme) }) : "";
+			if (leftWidth && nav) categoryHit(nav, navStart + i, 4, y, leftWidth - 2);
+			if (navOnly) {
+				const item = this.categories[start + i];
+				if (item) categoryHit(item, start + i, rightX + 2, y, rightWidth - 2);
+				lines.push(join(left, item ? renderPaletteSelection(item, rightWidth, start + i === position, this.options.theme) : ""));
+			} else lines.push(join(left, paintEntry(entries[start + i], rightWidth, rightX, y, start + i === position)));
 		}
 		if (this.inlineConfirm) {
 			const shows = !navOnly && previewLines > 0 ? this.wrapInline(`${this.inlineConfirm.message} y yes · any other key cancel`, inner, previewLines) : undefined;
@@ -763,7 +799,7 @@ export class VisualCustomizeView {
 			for (let i = 0; i < previewLines - 2; i++) lines.push(paint(sample[i] ?? "", inner, "muted"));
 		} else if (previewLines === 1) lines.push(paint(navOnly ? "→ controls · Esc close" : "Preview omitted · enlarge terminal", inner, "muted"));
 		if (showBottomGap) lines.push("");
-		if (showHeading) lines.push(paint(this.childRows ? "↑/↓ move · ←/→ change · Esc back" : `Click · ${footerHint(category, navOnly, previewLines, rows[this.selected]?.keyhint, focusedSetting !== undefined, focusedSetting?.applyOnMove !== false)}`, inner, "muted"));
+		if (showHeading) lines.push(paint(this.childRows ? `${splitChild ? "Tab switch column · " : ""}↑/↓ move · ←/→ select · Enter apply${rows[this.selected]?.choice?.hideSettingName ? " · r rename" : ""} · Esc back` : `Click · ${footerHint(category, navOnly, previewLines, rows[this.selected]?.keyhint, focusedSetting !== undefined, focusedSetting?.applyOnMove !== false)}`, inner, "muted"));
 		// The top-right close hint mirrors Commands without consuming another row.
 		const title = this.title();
 		lines[0] = paint(title + " ".repeat(Math.max(1, inner - visibleWidth(title) - 3)) + "esc", inner, "accent");

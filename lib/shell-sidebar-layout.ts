@@ -162,7 +162,7 @@ export function narrowStatusOwner(input: StatusOwnerInput): StatusOwner | undefi
 	return input.headerPlacement !== "below-input" || input.statusPlacement === "hidden" ? STATUS_OWNER.HEADER : STATUS_OWNER.BOTTOM;
 }
 
-export type SidebarDestination = { id: string; label: string; rail?: SidebarRail };
+export type SidebarDestination = { id: string; label: string; rail?: SidebarRail; compact?: boolean };
 export type SidebarNavigationProvider = () => readonly SidebarDestination[] | undefined;
 
 /** Installs the fullscreen rail and returns a disposer restoring the original layout. */
@@ -189,7 +189,7 @@ export function installSidebar(tui: TUI, theme: ShellBarTheme, placement: () => 
 			return value.filter(item => item && item.id && item.label && (item.id === "main" || item.rail) && !seen.has(item.id) && !!seen.add(item.id));
 		} catch { return []; }
 	};
-	const sameDestinations = (a: readonly SidebarDestination[], b: readonly SidebarDestination[]) => a.length === b.length && a.every((item, i) => item.id === b[i]?.id && item.label === b[i]?.label && item.rail === b[i]?.rail);
+	const sameDestinations = (a: readonly SidebarDestination[], b: readonly SidebarDestination[]) => a.length === b.length && a.every((item, i) => item.id === b[i]?.id && item.label === b[i]?.label && item.rail === b[i]?.rail && item.compact === b[i]?.compact);
 	const destination = (items: readonly SidebarDestination[]) => items.some(item => item.id === selected) ? selected : items[0]?.id ?? "main";
 	// One rendered-lines cache per rail section key, independent of the
 	// whole-rail `prepared` memo below: a section with its own digest is
@@ -266,17 +266,19 @@ export function installSidebar(tui: TUI, theme: ShellBarTheme, placement: () => 
 	});
 	const tabGeometry = (items: readonly SidebarDestination[], width: number) => {
 		const labelWidths = items.map(item => visibleWidth(item.label));
-		const minimum = labelWidths.reduce((sum, labelWidth) => sum + labelWidth + 2, 0);
-		if (width < minimum) return [];
+		const labelsWidth = labelWidths.reduce((sum, labelWidth) => sum + labelWidth, 0);
+		const padding = items.some(item => item.compact) ? Math.min(2, Math.floor((width - labelsWidth) / items.length)) : 2;
+		const minimum = labelsWidth + padding * items.length;
+		if (padding < 0 || width < minimum) return [];
 		// Prefer equal segments. When a long label would not fit, reserve label
 		// widths first and distribute the remaining space instead.
-		const equal = labelWidths.every(labelWidth => labelWidth + 2 <= Math.floor(width / items.length));
+		const equal = labelWidths.every(labelWidth => labelWidth + padding <= Math.floor(width / items.length));
 		const available = equal ? width : width - minimum;
 		let start = 0;
 		return items.map((item, i) => {
 			const labelWidth = labelWidths[i]!;
 			const share = Math.floor((i + 1) * available / items.length) - Math.floor(i * available / items.length);
-			const end = start + share + (equal ? 0 : labelWidth + 2);
+			const end = start + share + (equal ? 0 : labelWidth + padding);
 			const tab = { ...item, start, end, labelWidth };
 			start = end;
 			return tab;
