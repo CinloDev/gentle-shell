@@ -7,17 +7,17 @@ export type SidebarPanelProvider = {
 };
 
 type Registry = { providers: Map<string, SidebarPanelProvider>; listeners: Set<() => void> };
-const KEY = Symbol.for("gentle-pi.sidebar-panel-providers/v1");
-const shared = globalThis as typeof globalThis & { [KEY]?: WeakMap<object, Registry> };
-const registries = shared[KEY] ??= new WeakMap();
+// Panels must be visible across extension facades: Pi hands each loaded file its
+// own `events` object, so keying the store by that object hides a provider
+// registered elsewhere from Shell. The store is therefore process-global,
+// keyed by provider id. The `events` parameter stays for API compatibility.
+const KEY = Symbol.for("gentle-pi.sidebar-panel-providers/global/v1");
+const shared = globalThis as typeof globalThis & { [KEY]?: Registry };
+const globalRegistry = shared[KEY] ??= { providers: new Map(), listeners: new Set() };
 
-function registry(events: object): Registry {
-	let state = registries.get(events);
-	if (!state) {
-		state = { providers: new Map(), listeners: new Set() };
-		registries.set(events, state);
-	}
-	return state;
+function registry(_events: object): Registry {
+	void _events;
+	return globalRegistry;
 }
 
 export function isSidebarPanelId(value: unknown): value is string {

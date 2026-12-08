@@ -5497,7 +5497,7 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "on", gitHistory: "on", diff: "on", tree: "on", profile: "on", mem: "on", memLocal: "on", memCloud: "on", stats: "on" }));
 	async function open(installProvider = false) {
 		const { pi, commands, handlers } = fakePi();
-		if (installProvider) registerDemo(pi.events);
+		const demoUnregister = installProvider ? registerDemo(pi.events) : undefined;
 		gentleShell(pi, { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" }, { resolveWorktree: () => undefined });
 		const { ctx, ui, overlayReady } = fakeContext();
 		await fire(handlers, "session_start", ctx);
@@ -5520,7 +5520,7 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 		await customizeAction(ui, "Tabs: shown");
 		assert.ok(findCustomizeRow(ui, "Configure tabs"));
 		ui.overlayView!.handleInput("\r");
-		return { ui, pending, click, events: pi.events, rail: () => stripAnsi(frame().lines.join("\n")) };
+		return { ui, pending, click, events: pi.events, demoUnregister, rail: () => stripAnsi(frame().lines.join("\n")) };
 	}
 	const { ui, pending, click, rail, events } = await open();
 	const stale = await open();
@@ -5643,6 +5643,7 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	assert.doesNotMatch(fresh.rail(), /\b(?:VID|YT)\b/);
 	assert.doesNotMatch(fresh.rail(), /Demo panel body/);
 	assert.match(fresh.rail(), /ABC.*MIX/);
+	fresh.demoUnregister?.();
 	const hidden = await open();
 	assert.doesNotMatch(hidden.rail(), /\b(?:VID|YT)\b/);
 	const savedHiddenTabs = readFileSync(join(home, "sidebar-custom-tab.json"), "utf8");
