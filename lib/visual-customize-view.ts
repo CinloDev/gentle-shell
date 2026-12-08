@@ -174,7 +174,7 @@ export class VisualCustomizeView {
 	private hovered?: HoveredHit;
 	private error?: string;
 	private childRows?: CustomizeRow[];
-	private childReturnIndex = 0;
+	private childTrail: Array<{ rows?: CustomizeRow[]; index: number }> = [];
 	private profileOpen = false;
 	private profileIndex = 0;
 	private profileInput?: string;
@@ -529,7 +529,7 @@ export class VisualCustomizeView {
 		if (this.inlineConfirm) { this.handleInlineConfirm(data); return; }
 		if (this.inlineCapture) { this.handleInlineCapture(data); return; }
 		if (this.profileOpen && this.options.profiles) { this.handleProfiles(data); return; }
-		if (matchesKey(data, Key.escape) && this.childRows) { this.childRows = undefined; this.controls.set(this.categories[this.categoryIndex]!, this.childReturnIndex); this.pane = "controls"; this.options.requestRender(); return; }
+		if (matchesKey(data, Key.escape) && this.childRows) { const parent = this.childTrail.pop(); this.childRows = parent?.rows; this.controls.set(this.categories[this.categoryIndex]!, parent?.index ?? 0); this.pane = "controls"; this.options.requestRender(); return; }
 		if (matchesKey(data, Key.escape)) { this.dispose(); this.options.onClose(); return; }
 		const rows = this.categoryRows();
 		const length = this.pane === "categories" ? this.categories.length : rows.length;
@@ -608,7 +608,8 @@ export class VisualCustomizeView {
 
 	private activateRow(row: CustomizeRow): void {
 		if (row.inert) return;
-		if (row.children) { this.childReturnIndex = this.controls.get(this.categories[this.categoryIndex]!) ?? 0; this.childRows = row.children; this.pane = "controls"; this.controls.set(this.categories[this.categoryIndex]!, 0); this.clearPointer(); return; }
+		const children = row.children;
+		if (children) { this.childTrail.push({ rows: this.childRows, index: this.controls.get(this.categories[this.categoryIndex]!) ?? 0 }); this.childRows = children; this.pane = "controls"; this.controls.set(this.categories[this.categoryIndex]!, 0); this.clearPointer(); return; }
 		this.withBusy(() => row.action(this.inline));
 	}
 

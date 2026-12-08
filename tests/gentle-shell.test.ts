@@ -1,3 +1,4 @@
+import { registerSidebarPanelProvider } from "../lib/sidebar-panel-providers.ts";
 import assert from "node:assert/strict";
 import { execFileSync, execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -5487,11 +5488,16 @@ test("customize Editor rows preview global preference without applying until Ent
 	ui.overlayView!.handleInput("\x1b"); await pending;
 });
 
+function registerDemo(events: Parameters<typeof registerSidebarPanelProvider>[0], dispose?: () => void) {
+	return registerSidebarPanelProvider(events, { id: "example.demo", label: "Demo panel", create: () => ({ rail: { render: () => ["Demo panel body"], invalidate() {} }, dispose }) });
+}
+
 test("customize Layout creates and renames multiple custom sidebar tabs", async (t) => {
 	const home = scopedDoubleEscCancelConfigHome(t);
 	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "on", gitHistory: "on", diff: "on", tree: "on", profile: "on", mem: "on", memLocal: "on", memCloud: "on", stats: "on" }));
-	async function open() {
+	async function open(installProvider = false) {
 		const { pi, commands, handlers } = fakePi();
+		if (installProvider) registerDemo(pi.events);
 		gentleShell(pi, { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" }, { resolveWorktree: () => undefined });
 		const { ctx, ui, overlayReady } = fakeContext();
 		await fire(handlers, "session_start", ctx);
@@ -5514,9 +5520,9 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 		await customizeAction(ui, "Tabs: shown");
 		assert.ok(findCustomizeRow(ui, "Configure tabs"));
 		ui.overlayView!.handleInput("\r");
-		return { ui, pending, click, rail: () => stripAnsi(frame().lines.join("\n")) };
+		return { ui, pending, click, events: pi.events, rail: () => stripAnsi(frame().lines.join("\n")) };
 	}
-	const { ui, pending, click, rail } = await open();
+	const { ui, pending, click, rail, events } = await open();
 	const stale = await open();
 	const builtIns = readFileSync(join(home, "sidebar-tabs.json"), "utf8");
 	const view = ui.overlayView!;
@@ -5554,6 +5560,32 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	staleView.handleInput("\x1b"); staleView.handleInput("\x1b"); await stale.pending;
 	assert.ok(click("MUS"));
 	assert.match(rail(), /No content assigned\./);
+	let detached = 0;
+	let unregister = registerDemo(events, () => { detached++; });
+	assert.ok(findCustomizeRow(ui, "Assign content: MUS"));
+	view.handleInput("\r");
+	assert.ok(findCustomizeRow(ui, "Demo panel"));
+	const beforeUnregister = readFileSync(join(home, "sidebar-custom-tab.json"));
+	unregister();
+	view.render(90);
+	view.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(readFileSync(join(home, "sidebar-custom-tab.json")), beforeUnregister);
+	assert.match(ui.notices.map(String).join("\n"), /Panel provider is no longer available/);
+	view.handleInput("\x1b");
+	unregister = registerDemo(events, () => { detached++; });
+	assert.ok(findCustomizeRow(ui, "Assign content: MUS"));
+	view.handleInput("\r");
+	assert.ok(findCustomizeRow(ui, "Demo panel"));
+	view.render(90);
+	view.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(JSON.parse(readFileSync(join(home, "sidebar-custom-tab.json"), "utf8")).panels, ["example.demo"], JSON.stringify(ui.notices));
+	assert.match(rail(), /Demo panel body/);
+	view.handleInput("\x1b");
+	unregister();
+	assert.match(rail(), /Assigned panel is not available/);
+	assert.equal(detached, 1);
 	assert.ok(findCustomizeRow(ui, "MUS: on"));
 	view.handleInput("r");
 	for (let i = 0; i < 3; i++) view.handleInput("\x7f");
@@ -5562,7 +5594,7 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	await new Promise(resolve => setImmediate(resolve));
 	assert.match(view.render(90).join("\n"), /\bVID[^\n]*\n[^\n]*● on\s+○ off/);
 	assert.match(rail(), /MAIN.*GIT.*VID/);
-	assert.match(rail(), /No content assigned\./, "renaming keeps the custom tab selected");
+	assert.match(rail(), /Assigned panel is not available/, "renaming keeps the custom tab binding");
 	for (const name of ["yt", "abc", "mix"]) {
 		assert.ok(findCustomizeRow(ui, "Add custom tab"));
 		view.handleInput("\r");
@@ -5590,9 +5622,14 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	assert.doesNotMatch(rail(), /No content assigned\./);
 	assert.equal(readFileSync(join(home, "sidebar-tabs.json"), "utf8"), builtIns);
 	view.handleInput("\x1b"); view.handleInput("\x1b"); await pending;
-	const fresh = await open();
+	const fresh = await open(true);
+	assert.ok(fresh.click("VID"));
+	assert.match(fresh.rail(), /Demo panel body/);
 	const reloaded = fresh.ui.overlayView!.render(90).join("\n");
-	for (const label of ["VID", "YT", "ABC", "MIX"]) assert.match(reloaded, new RegExp(`${label}[^\\n]*\\n[^\\n]*● on\\s+○ off`));
+	for (const label of ["VID", "YT", "ABC", "MIX"]) {
+		assert.ok(findCustomizeRow(fresh.ui, `${label}: on`));
+		assert.match(fresh.ui.overlayView!.render(90).join("\n"), new RegExp(`${label}[^\\n]*\\n[^\\n]*● on\\s+○ off`));
+	}
 	assert.doesNotMatch(reloaded, /Add custom tab/);
 	assert.ok(fresh.click("VID"));
 	const toggle = async (ui: FakeUi, name: string, hide: boolean) => {
@@ -5603,7 +5640,7 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	};
 	for (const name of ["VID", "YT"]) await toggle(fresh.ui, name, true);
 	assert.doesNotMatch(fresh.rail(), /\b(?:VID|YT)\b/);
-	assert.doesNotMatch(fresh.rail(), /No content assigned\./);
+	assert.doesNotMatch(fresh.rail(), /Demo panel body/);
 	assert.match(fresh.rail(), /ABC.*MIX/);
 	const hidden = await open();
 	assert.doesNotMatch(hidden.rail(), /\b(?:VID|YT)\b/);
@@ -5618,7 +5655,15 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	await toggle(hidden.ui, "YT", false);
 	assert.match(hidden.rail(), /VID.*YT.*ABC.*MIX/);
 	assert.doesNotMatch(hidden.ui.overlayView!.render(90).join("\n"), /Add custom tab/);
-	hidden.ui.overlayView!.handleInput("\x1b"); hidden.ui.overlayView!.handleInput("\x1b"); await hidden.pending;
+	assert.ok(findCustomizeRow(hidden.ui, "Assign content: VID"));
+	hidden.ui.overlayView!.handleInput("\r");
+	assert.ok(findCustomizeRow(hidden.ui, "Unavailable: example.demo"));
+	assert.ok(findCustomizeRow(hidden.ui, "No content"));
+	hidden.ui.overlayView!.handleInput("\r");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.ok(hidden.click("VID"));
+	assert.match(hidden.rail(), /No content assigned\./);
+	hidden.ui.overlayView!.handleInput("\x1b"); hidden.ui.overlayView!.handleInput("\x1b"); hidden.ui.overlayView!.handleInput("\x1b"); await hidden.pending;
 	fresh.ui.overlayView!.handleInput("\x1b"); fresh.ui.overlayView!.handleInput("\x1b"); await fresh.pending;
 });
 
