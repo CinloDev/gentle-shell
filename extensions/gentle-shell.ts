@@ -56,6 +56,8 @@ import { gentlePiConfigHome, resolveGentlePiAgentHome } from "../lib/agent-home.
 import { resolveAnimationPolicy, writeAnimationPolicy, type AnimationPolicy } from "../lib/animation-policy.ts";
 import { resolveVimPolicy, writeVimPolicy, type VimPolicy } from "../lib/vim-policy.ts";
 import { resolveSidebarTabs, writeSidebarTabs, type SidebarTabsDestination } from "../lib/sidebar-tabs-policy.ts";
+import { onSidebarPanelProvidersChanged, sidebarPanelProviders, type SidebarPanelProvider } from "../lib/sidebar-panel-providers.ts";
+import { assignSidebarCustomTabPanel, CUSTOM_TAB_LIMIT, readSidebarCustomTabs, saveSidebarCustomTab, setSidebarCustomTabHidden } from "../lib/sidebar-custom-tab.ts";
 import { buildStatsCards, type StatsCardId, type StatsCardsFrame, type StatsCardsSnapshot } from "../lib/stats-cards.ts";
 import { describeEcosystemVersions, detectEcosystemVersions, isEngramIntegrationEnabled, parseEngramHealthVersion, type EcosystemVersionRow } from "../lib/ecosystem-versions.ts";
 import { SidebarTree, SidebarTreeSession } from "../lib/sidebar-tree.ts";
@@ -2608,6 +2610,9 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 	let animationPolicy = resolveAnimationPolicy(animationOptions).policy;
 	let vimPolicy = resolveVimPolicy(animationOptions).policy;
 	let tabsSettings = resolveSidebarTabs(animationOptions);
+	let customTabs = readSidebarCustomTabs(doubleEscCancelConfigHome);
+	const panelProviders = sidebarPanelProviders(pi.events);
+	const emptyCustomRail: SidebarRail = { render: () => ["No content assigned."], invalidate() {} };
 	// Conversation cards read the style from a process-wide slot; the saved
 	// preference fills it at startup and again on every session start.
 	const applyCardStyle = () => setCardStyle(resolveCardStyle(animationOptions).style);
@@ -3836,7 +3841,42 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				},
 			});
 			const statsRail: SidebarRail = Object.assign(statsRegion, { surface: statsCard.surface, digest: statsCard.digest, cardGroups: statsCard.cardGroups });
-			const uninstall = installSidebar(tui, theme, () => visualSettings.statusPlacement, () => visualSettings.headerPlacement, () => visualSettings.density, () => tabsSettings.policy === "on" ? [...(tabsSettings.main === "on" ? [{ id: "main", label: "MAIN" }] : []), ...(gitEnabled() ? [{ id: "git", label: "GIT", rail: gitCards }] : []), ...(treeEnabled() ? [{ id: "tree", label: "TREE", rail: treeRail }] : []), ...(tabsSettings.profile === "on" ? [{ id: "profile", label: "PROF", rail: profileRail }] : []), ...(tabsSettings.mem === "on" && (tabsSettings.memLocal === "on" || tabsSettings.memCloud === "on") ? [{ id: "mem", label: "MEM", rail: engramRail }] : []), ...(tabsSettings.stats === "on" ? [{ id: "stats", label: "STAT", rail: statsRail }] : [])] : [], id => {
+			const missingPanelRail: SidebarRail = { render: () => ["Assigned panel is not available."], invalidate() {} };
+			let activePanel: { index: number; provider: SidebarPanelProvider; instance?: ReturnType<SidebarPanelProvider["create"]> } | undefined;
+			const panelRail = (index: number): SidebarRail => {
+				if (activePanel?.index === index) return activePanel.instance?.rail ?? missingPanelRail;
+				return customTabs.panels[index] ? missingPanelRail : emptyCustomRail;
+			};
+			const customRails = Array.from({ length: CUSTOM_TAB_LIMIT }, (_, index): SidebarRail => ({
+				render: width => panelRail(index).render(width),
+				invalidate: () => panelRail(index).invalidate(),
+				handleMouse: event => panelRail(index).handleMouse?.(event),
+			}));
+			const activateCustomPanel = (id: string | undefined) => {
+				const index = id?.startsWith("custom:") ? Number(id.slice(7)) : -1;
+				const provider = panelProviders.get(customTabs.panels[index] ?? "");
+				if (activePanel?.index === index && activePanel.provider === provider) return;
+				const previous = activePanel;
+				activePanel = undefined;
+				try { previous?.instance?.dispose?.(); } catch { /* A provider cannot block switching tabs. */ }
+				if (previous || provider) invalidateSidebar(tui);
+				if (!provider) return;
+				const mounting: { index: number; provider: SidebarPanelProvider; instance?: ReturnType<SidebarPanelProvider["create"]> } = { index, provider };
+				activePanel = mounting;
+				try {
+					mounting.instance = provider.create({ requestRender: () => {
+						queueMicrotask(() => {
+							if (activePanel !== mounting || !footerAlive) return;
+							invalidateSidebar(tui); tui.requestRender();
+						});
+					} });
+				} catch { /* Show the unavailable state if mounting fails. */ }
+			};
+			const unsubscribePanels = onSidebarPanelProvidersChanged(pi.events, () => {
+				queueMicrotask(() => { if (footerAlive) { invalidateSidebar(tui); tui.requestRender(); } });
+			});
+			const uninstall = installSidebar(tui, theme, () => visualSettings.statusPlacement, () => visualSettings.headerPlacement, () => visualSettings.density, () => tabsSettings.policy === "on" ? [...(tabsSettings.main === "on" ? [{ id: "main", label: "MAIN" }] : []), ...(gitEnabled() ? [{ id: "git", label: "GIT", rail: gitCards }] : []), ...(treeEnabled() ? [{ id: "tree", label: "TREE", rail: treeRail }] : []), ...(tabsSettings.profile === "on" ? [{ id: "profile", label: "PROF", rail: profileRail }] : []), ...(tabsSettings.mem === "on" && (tabsSettings.memLocal === "on" || tabsSettings.memCloud === "on") ? [{ id: "mem", label: "MEM", rail: engramRail }] : []), ...(tabsSettings.stats === "on" ? [{ id: "stats", label: "STAT", rail: statsRail }] : []), ...customTabs.labels.flatMap((label, index) => customTabs.hidden.includes(index) ? [] : [{ id: `custom:${index}`, label, rail: customRails[index]!, compact: true }])] : [], id => {
+				activateCustomPanel(id);
 				if (id !== "profile" || profileWidth !== tui.terminal?.columns) profileRegion.clearHover();
 				profileWidth = tui.terminal?.columns;
 				if (id === "tree" && !treeActive) {
@@ -3951,6 +3991,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				disposeStatusBar();
 				statusRegion.dispose();
 				profileRegion.dispose();
+				unsubscribePanels();
 				uninstall();
 				if (refreshSidebarHistory === refreshHistoryCards) refreshSidebarHistory = undefined;
 				if (refreshSidebarDiff === refreshDiffCards) refreshSidebarDiff = undefined;
@@ -4184,7 +4225,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		});
 	}
 	pi.registerCommand("gentle:customize", {
-		description: "Configure appearance, task summary publishing, TPS usage notification, audio notifications, Vim editing, RDD, session permissions and global Auto/YOLO defaults, and prompt history capture.",
+		description: "Configure appearance, sidebar tabs, task summary publishing, TPS usage notification, audio notifications, Vim editing, RDD, session permissions and global Auto/YOLO defaults, and prompt history capture.",
 		handler: async (_args, ctx) => {
 			if (ctx.mode !== "tui" || !ctx.hasUI) {
 				if (ctx.hasUI) ctx.ui.notify("Customization requires an interactive terminal.", "warning");
@@ -4519,8 +4560,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				configureSidebarTabs?.();
 				if (sidebarTui) { invalidateSidebar(sidebarTui); sidebarTui.requestRender(); }
 			};
-			// Every destination the rail can show, in rail order. STAT closes the row:
-			// it is the last tab and the last setting in this list.
+			// Built-in destination settings, in rail order.
 			const tabDestinations = ["main", "git", "tree", "profile", "mem", "stats"] as const;
 			const tabName = (destination: SidebarTabsDestination) => destination === "stats" ? "STAT" : destination.toUpperCase();
 			for (const [label, policy] of [["shown", "on"], ["hidden", "off"]] as const) add(
@@ -4528,8 +4568,47 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				() => { const result = resolveSidebarTabs(animationOptions); return { title: "Tabs · global", sample: result.malformed ? "Malformed or unreadable Tabs preference; not overwritten." : `Preference: ${result.policy}. Enabled destinations appear in the fullscreen rail.` }; },
 				explicitChoice("Tabs", label, () => resolveSidebarTabs(animationOptions).policy === policy),
 			);
+			const updateCustomTabs = (save: () => typeof customTabs) => {
+				try { customTabs = save(); }
+				catch (error) { customTabs = readSidebarCustomTabs(doubleEscCancelConfigHome); throw error; }
+				finally { if (sidebarTui) { invalidateSidebar(sidebarTui); sidebarTui.requestRender(); } }
+			};
+			const editCustomTab = (index: number) => async (inline: Parameters<CustomizeRow["action"]>[0]) => {
+				const expected = customTabs;
+				const label = await inline.input({ prompt: "Custom tab name (up to 3 letters shown)", value: expected.labels[index] ?? "" });
+				if (label !== undefined) updateCustomTabs(() => saveSidebarCustomTab(doubleEscCancelConfigHome, expected, index, label));
+			};
 			rows.push({ category, label: "Configure tabs", indent: 2, visible: () => { const result = resolveSidebarTabs(animationOptions); return !result.malformed && result.policy === "on"; }, action: () => {}, children: [
-				...tabDestinations.flatMap(destination => (["on", "off"] as const).map(policy => ({ label: `${tabName(destination)}: ${policy}`, choice: { setting: tabName(destination), value: policy, current: () => resolveSidebarTabs(animationOptions)[destination] === policy }, action: () => saveTabs(policy, destination) })).concat(destination === "git" ? (["gitHistory", "diff"] as const).map(key => ({ label: () => `[${resolveSidebarTabs(animationOptions)[key] === "on" ? "x" : " "}] ${key === "diff" ? "Diff" : "Git history"}`, indent: 2, visible: () => resolveSidebarTabs(animationOptions).git === "on", action: () => saveTabs(resolveSidebarTabs(animationOptions)[key] === "on" ? "off" : "on", key) })) as never[] : destination === "mem" ? (["memLocal", "memCloud"] as const).map(key => ({ label: () => `[${resolveSidebarTabs(animationOptions)[key] === "on" ? "x" : " "}] ${key === "memLocal" ? "Engram local" : "Engram cloud"}`, indent: 2, visible: () => resolveSidebarTabs(animationOptions).mem === "on", action: () => saveTabs(resolveSidebarTabs(animationOptions)[key] === "on" ? "off" : "on", key) })) as never[] : [])),
+				...tabDestinations.flatMap(destination => (["on", "off"] as const).map(policy => ({ label: `${tabName(destination)}: ${policy}`, choice: explicitChoice(tabName(destination), policy, () => resolveSidebarTabs(animationOptions)[destination] === policy), action: () => saveTabs(policy, destination) })).concat(destination === "git" ? (["gitHistory", "diff"] as const).map(key => ({ label: () => `[${resolveSidebarTabs(animationOptions)[key] === "on" ? "x" : " "}] ${key === "diff" ? "Diff" : "Git history"}`, indent: 2, visible: () => resolveSidebarTabs(animationOptions).git === "on", action: () => saveTabs(resolveSidebarTabs(animationOptions)[key] === "on" ? "off" : "on", key) })) as never[] : destination === "mem" ? (["memLocal", "memCloud"] as const).map(key => ({ label: () => `[${resolveSidebarTabs(animationOptions)[key] === "on" ? "x" : " "}] ${key === "memLocal" ? "Engram local" : "Engram cloud"}`, indent: 2, visible: () => resolveSidebarTabs(animationOptions).mem === "on", action: () => saveTabs(resolveSidebarTabs(animationOptions)[key] === "on" ? "off" : "on", key) })) as never[] : [])),
+				{ label: "Custom tabs", secondary: true, inert: true, action: () => {} },
+				...Array.from({ length: CUSTOM_TAB_LIMIT }, (_, index): CustomizeRow[] => {
+					const rename = editCustomTab(index);
+					const visible = () => !customTabs.malformed && index < customTabs.labels.length;
+					return [{ label: () => customTabs.labels[index]!, secondary: true, visible, action: rename }, ...(["on", "off"] as const).map((policy): CustomizeRow => ({
+						label: () => `${customTabs.labels[index]}: ${policy}`,
+						secondary: true, visible,
+						choice: { setting: `custom-tab:${index}`, hideSettingName: true, value: policy, current: () => customTabs.hidden.includes(index) === (policy === "off"), applyOnMove: false },
+						action: () => updateCustomTabs(() => setSidebarCustomTabHidden(doubleEscCancelConfigHome, customTabs, index, policy === "off")),
+						key: (data, inline) => matchesKey(data, "r") ? rename(inline) : false,
+					})), {
+						label: () => `Assign content: ${customTabs.labels[index]}`,
+						secondary: true, visible, action: () => {},
+						get children(): CustomizeRow[] {
+							const assign = (id: string | null) => updateCustomTabs(() => assignSidebarCustomTabPanel(doubleEscCancelConfigHome, customTabs, index, id));
+							const currentId = customTabs.panels[index];
+							return [
+								{ label: "No content", action: () => assign(null) },
+								...(currentId && !panelProviders.has(currentId) ? [{ label: `Unavailable: ${currentId}`, inert: true, action: () => {} }] : []),
+								...Array.from(panelProviders.values(), provider => ({ label: provider.label, action: () => {
+									if (panelProviders.get(provider.id) !== provider) throw new Error("Panel provider is no longer available. Reopen the picker and try again.");
+									assign(provider.id);
+								} })),
+							];
+						},
+					}];
+				}).flat(),
+				{ label: "Add custom tab", secondary: true, action: inline => editCustomTab(customTabs.labels.length)(inline), visible: () => !customTabs.malformed && customTabs.labels.length < CUSTOM_TAB_LIMIT },
+				{ label: "Custom tab preference is unreadable or malformed", secondary: true, inert: true, action: () => {}, visible: () => customTabs.malformed },
 			] });
 			category = "Cards";
 			// One live style for conversation cards, panels, header/footer and prompt.
