@@ -5564,6 +5564,7 @@ test("customize Layout creates and renames multiple custom sidebar tabs", async 
 	let unregister = registerDemo(events, () => { detached++; });
 	assert.ok(findCustomizeRow(ui, "Assign content: MUS"));
 	view.handleInput("\r");
+	assert.match(view.render(90).join("\n"), /MAIN.*Custom tabs/);
 	assert.ok(findCustomizeRow(ui, "Demo panel"));
 	const beforeUnregister = readFileSync(join(home, "sidebar-custom-tab.json"));
 	unregister();

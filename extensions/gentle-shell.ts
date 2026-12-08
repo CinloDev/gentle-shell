@@ -4591,15 +4591,18 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 						action: () => updateCustomTabs(() => setSidebarCustomTabHidden(doubleEscCancelConfigHome, customTabs, index, policy === "off")),
 						key: (data, inline) => matchesKey(data, "r") ? rename(inline) : false,
 					})), {
-						label: () => `Assign content: ${customTabs.labels[index]}`,
+						label: () => {
+							const id = customTabs.panels[index];
+							return `Assign content: ${customTabs.labels[index]}${id ? ` · ${panelProviders.get(id)?.label ?? "Unavailable"}` : ""}`;
+						},
 						secondary: true, visible, action: () => {},
-						get children(): CustomizeRow[] {
+						inlineChildren(): CustomizeRow[] {
 							const assign = (id: string | null) => updateCustomTabs(() => assignSidebarCustomTabPanel(doubleEscCancelConfigHome, customTabs, index, id));
 							const currentId = customTabs.panels[index];
 							return [
-								{ label: "No content", action: () => assign(null) },
-								...(currentId && !panelProviders.has(currentId) ? [{ label: `Unavailable: ${currentId}`, inert: true, action: () => {} }] : []),
-								...Array.from(panelProviders.values(), provider => ({ label: provider.label, action: () => {
+								{ label: "No content", secondary: true, indent: 3, action: () => assign(null) },
+								...(currentId && !panelProviders.has(currentId) ? [{ label: `Unavailable: ${currentId}`, secondary: true, indent: 3, inert: true, action: () => {} }] : []),
+								...Array.from(panelProviders.values(), provider => ({ label: provider.label, secondary: true, indent: 3, action: () => {
 									if (panelProviders.get(provider.id) !== provider) throw new Error("Panel provider is no longer available. Reopen the picker and try again.");
 									assign(provider.id);
 								} })),

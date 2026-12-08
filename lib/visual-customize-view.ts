@@ -108,6 +108,8 @@ export interface CustomizeRow {
 	category?: CustomizeCategory;
 	label: string | (() => string);
 	children?: CustomizeRow[];
+	/** Options expanded beneath this row without leaving the current pane. */
+	inlineChildren?(): CustomizeRow[];
 	/** A child row shown in the right column when its editor is wide enough. */
 	secondary?: boolean;
 	inert?: boolean;
@@ -174,6 +176,7 @@ export class VisualCustomizeView {
 	private hovered?: HoveredHit;
 	private error?: string;
 	private childRows?: CustomizeRow[];
+	private inlineRows?: { parent: CustomizeRow; rows: CustomizeRow[] };
 	private childTrail: Array<{ rows?: CustomizeRow[]; index: number }> = [];
 	private profileOpen = false;
 	private profileIndex = 0;
@@ -396,7 +399,12 @@ export class VisualCustomizeView {
 	}
 
 	private categoryRows(): CustomizeRow[] {
-		return (this.childRows ?? this.options.rows.filter(row => (row.category ?? "Settings") === this.categories[this.categoryIndex])).filter(rowVisible);
+		const rows = (this.childRows ?? this.options.rows.filter(row => (row.category ?? "Settings") === this.categories[this.categoryIndex])).filter(rowVisible);
+		const inline = this.inlineRows;
+		if (!inline) return rows;
+		const index = rows.indexOf(inline.parent);
+		if (index !== -1) rows.splice(index + 1, 0, ...inline.rows.filter(rowVisible));
+		return rows;
 	}
 
 	/** The category's lines: a plain row, or every consecutive choice of one setting. */
@@ -529,6 +537,13 @@ export class VisualCustomizeView {
 		if (this.inlineConfirm) { this.handleInlineConfirm(data); return; }
 		if (this.inlineCapture) { this.handleInlineCapture(data); return; }
 		if (this.profileOpen && this.options.profiles) { this.handleProfiles(data); return; }
+		if (matchesKey(data, Key.escape) && this.inlineRows) {
+			const { parent } = this.inlineRows;
+			this.inlineRows = undefined;
+			this.controls.set(this.categories[this.categoryIndex]!, Math.max(0, this.categoryRows().indexOf(parent)));
+			this.options.requestRender();
+			return;
+		}
 		if (matchesKey(data, Key.escape) && this.childRows) { const parent = this.childTrail.pop(); this.childRows = parent?.rows; this.controls.set(this.categories[this.categoryIndex]!, parent?.index ?? 0); this.pane = "controls"; this.options.requestRender(); return; }
 		if (matchesKey(data, Key.escape)) { this.dispose(); this.options.onClose(); return; }
 		const rows = this.categoryRows();
@@ -608,8 +623,23 @@ export class VisualCustomizeView {
 
 	private activateRow(row: CustomizeRow): void {
 		if (row.inert) return;
+		if (row.inlineChildren) {
+			const category = this.categories[this.categoryIndex]!;
+			if (this.inlineRows?.parent === row) {
+				this.inlineRows = undefined;
+				this.controls.set(category, Math.max(0, this.categoryRows().indexOf(row)));
+			} else {
+				this.inlineRows = { parent: row, rows: row.inlineChildren() };
+				const rows = this.categoryRows();
+				const index = rows.indexOf(row);
+				this.controls.set(category, Math.max(0, index + (this.inlineRows.rows.length ? 1 : 0)));
+			}
+			this.clearPointer();
+			this.options.requestRender();
+			return;
+		}
 		const children = row.children;
-		if (children) { this.childTrail.push({ rows: this.childRows, index: this.controls.get(this.categories[this.categoryIndex]!) ?? 0 }); this.childRows = children; this.pane = "controls"; this.controls.set(this.categories[this.categoryIndex]!, 0); this.clearPointer(); return; }
+		if (children) { this.inlineRows = undefined; this.childTrail.push({ rows: this.childRows, index: this.controls.get(this.categories[this.categoryIndex]!) ?? 0 }); this.childRows = children; this.pane = "controls"; this.controls.set(this.categories[this.categoryIndex]!, 0); this.clearPointer(); return; }
 		this.withBusy(() => row.action(this.inline));
 	}
 
@@ -800,7 +830,7 @@ export class VisualCustomizeView {
 			for (let i = 0; i < previewLines - 2; i++) lines.push(paint(sample[i] ?? "", inner, "muted"));
 		} else if (previewLines === 1) lines.push(paint(navOnly ? "→ controls · Esc close" : "Preview omitted · enlarge terminal", inner, "muted"));
 		if (showBottomGap) lines.push("");
-		if (showHeading) lines.push(paint(this.childRows ? `${splitChild ? "Tab switch column · " : ""}↑/↓ move · ←/→ select · Enter apply${rows[this.selected]?.choice?.hideSettingName ? " · r rename" : ""} · Esc back` : `Click · ${footerHint(category, navOnly, previewLines, rows[this.selected]?.keyhint, focusedSetting !== undefined, focusedSetting?.applyOnMove !== false)}`, inner, "muted"));
+		if (showHeading) lines.push(paint(this.childRows ? `${splitChild ? "Tab switch column · " : ""}↑/↓ move · ←/→ select · Enter apply${rows[this.selected]?.choice?.hideSettingName ? " · r rename" : ""} · Esc ${this.inlineRows ? "collapse" : "back"}` : `Click · ${footerHint(category, navOnly, previewLines, rows[this.selected]?.keyhint, focusedSetting !== undefined, focusedSetting?.applyOnMove !== false)}`, inner, "muted"));
 		// The top-right close hint mirrors Commands without consuming another row.
 		const title = this.title();
 		lines[0] = paint(title + " ".repeat(Math.max(1, inner - visibleWidth(title) - 3)) + "esc", inner, "accent");
