@@ -11,6 +11,7 @@ import { CURSOR_MARKER, matchesKey, stripTerminalSequences as stripAnsi, TuiAltS
 import { renderLayoutFrame, type LayoutBox } from "@earendil-works/pi-tui/dist/layout.js";
 import installGentleShell, { backgroundChangeRefreshesSettled, buildShellBarModel, createFooterStatusMemo, createActiveProfileReader, changesShortcut, devBinaryCard, extractQueuedText, fetchCodexUsage, fetchNanUsage, loadFileDiff, shellGitRunner, openInExternalEditor, usageShortcut, GentlePromptEditor } from "../extensions/gentle-shell.ts";
 import { PROFILES_OPEN_EVENT } from "../lib/profiles-open-request.ts";
+import { sharedCooldown } from "../lib/model-fallback-policy.ts";
 import { CODEX_USAGE_URL, NAN_QUOTA_URL, USAGE_SOURCE_EVENT, USAGE_SOURCE_SCHEMA } from "../lib/shell-usage.ts";
 import { bindSessionProfile, clearSessionProfileBinding, resetSessionProfileBindingsForTesting } from "../lib/session-profile-binding.ts";
 import { createVimEditorAdapter, isAuditedPiEditorVersion } from "../lib/vim-editor-adapter.ts";
@@ -981,6 +982,125 @@ test("PROFILE quotas repaint cached providers at identical timestamps without fe
 				assert.equal(sourceCalls, settledCalls);
 			} finally { themedFooter.dispose(); }
 		}
+	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
+});
+
+test("PROFILE shows the opt-in OpenCode Go plan without skipping its routed models", async t => {
+	const { default: installOpenCodeGoUsage } = await import("../dev/local-opencode-go-usage.ts");
+	const home = scopedDoubleEscCancelConfigHome(t);
+	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });
+	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "off", gitHistory: "on", diff: "off", tree: "off", profile: "on" }));
+	writeProfilesStore(home, { team: { worker: { model: "opencode-go/fixture-model" } } }, "team");
+	const { pi, handlers } = fakePi();
+	const requests: Request[] = [];
+	const signals: Array<AbortSignal | null | undefined> = [];
+	const keyProviders: string[] = [];
+	const now = Date.parse("2099-01-01T00:00:00Z");
+	const quotaWindow = (percent: number, status = "ok") => ({ percent, status, resetsAt: "2099-01-01T05:00:00Z" });
+	gentleShell(pi, { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" }, {
+		now: () => now,
+		fetch: async (input, init) => {
+			requests.push(new Request(input, init));
+			signals.push(init?.signal);
+			return Response.json({ usage: { rolling: quotaWindow(0), weekly: quotaWindow(100, "rate-limited"), monthly: quotaWindow(50) } });
+		},
+	});
+	installOpenCodeGoUsage(pi);
+	const { ctx, ui } = fakeContext();
+	ctx.modelRegistry.getApiKeyForProvider = async provider => {
+		keyProviders.push(provider);
+		return provider === "opencode-go" ? "fixture-go-key" : undefined;
+	};
+	const cooldown = sharedCooldown();
+	t.after(() => cooldown.clearProvider("opencode-go"));
+	await fire(handlers, "session_start", ctx);
+	await settle();
+	const root = new VStack([{ component: { render: () => ["TRANSCRIPT"], invalidate() {} }, basis: 0, grow: 1 }]);
+	const host = { mode: "fullscreen", terminal: { rows: 60, columns: 160 }, layoutRoot: root, requestRender() {} };
+	const footer = (ui.footerFactory as any)(host, plainTheme, { getGitBranch: () => "main", getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} });
+	try {
+		const boxes = (box: any): any[] => [box, ...(box.children ?? []).flatMap(boxes)];
+		const frame = () => renderLayoutFrame(root, 160, 60, () => {});
+		const nav = boxes(frame().root).find(box => / MAIN +PROF /.test(stripAnsi(box.component.render(box.rect.width)[0] ?? "")) && typeof box.component.getContentWidth !== "function");
+		const x = stripAnsi(nav.component.render(nav.rect.width)[0]).indexOf("PROF");
+		assert.ok(x >= 0, "PROFILE tab is visible");
+		nav.component.handleMouse({ type: "click", button: "left", x, y: 0, width: 50, height: 3 });
+		const scroll = boxes(frame().root).find(box => typeof box.component.getContentWidth === "function").component;
+		const profile = stripAnsi(scroll.render(50).join("\n"));
+		assert.match(profile, /QUOTAS[\s\S]*opencode-go · updated just now/);
+		assert.match(profile, /Shared 5h\s+[▰▱]+\s+0%/);
+		assert.match(profile, /Shared week\s+[▰▱]+\s+100%/);
+		assert.match(profile, /Shared month\s+[▰▱]+\s+50%/);
+		assert.match(profile, /ROUTING[\s\S]*worker[^\n]*opencode-go\/fixture-model/);
+		assert.doesNotMatch(profile, /fixture-go-key|Bearer|opencode\.ai/);
+		assert.equal(cooldown.available("opencode-go/fixture-model", now), true);
+		assert.equal(cooldown.available("opencode-go/other-model", now), true);
+		await settle();
+		assert.deepEqual(keyProviders.sort(), ["openai-codex", "opencode-go"]);
+		assert.deepEqual(requests.map(request => [request.url, request.headers.get("authorization"), request.redirect]), [
+			["https://opencode.ai/inference/go/v1/usage", "Bearer fixture-go-key", "error"],
+		]);
+		assert.equal(signals.length, 1);
+		assert.ok(signals[0] instanceof AbortSignal, "Shell supplies its bounded request signal");
+	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
+});
+
+test("PROFILE shows freshly published CPAMC upstream windows without fetching", async t => {
+	const { default: installCpamcUsage } = await import("../dev/local-cpamc-usage.ts");
+	const home = scopedDoubleEscCancelConfigHome(t);
+	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });
+	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "off", gitHistory: "on", diff: "off", tree: "off", profile: "on" }));
+	writeProfilesStore(home, { team: { worker: { model: "cpamc/fixture-model" } } }, "team");
+	const { pi, handlers } = fakePi();
+	let requests = 0;
+	let renders = 0;
+	let now = Date.parse("2030-01-01T00:00:00Z");
+	gentleShell(pi, { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" }, {
+		now: () => now,
+		fetch: async () => { requests++; throw new Error("no requests expected"); },
+	});
+	installCpamcUsage(pi);
+	const { ctx, ui } = fakeContext();
+	ctx.modelRegistry.getApiKeyForProvider = async provider => provider === "cpamc" ? "fixture-private-key" : undefined;
+	const cooldown = sharedCooldown();
+	t.after(() => cooldown.clearProvider("cpamc"));
+	await fire(handlers, "session_start", ctx);
+	await settle();
+	const root = new VStack([{ component: { render: () => ["TRANSCRIPT"], invalidate() {} }, basis: 0, grow: 1 }]);
+	const host = { mode: "fullscreen", terminal: { rows: 60, columns: 160 }, layoutRoot: root, requestRender() { renders++; } };
+	const footer = (ui.footerFactory as any)(host, plainTheme, { getGitBranch: () => "main", getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} });
+	try {
+		const boxes = (box: any): any[] => [box, ...(box.children ?? []).flatMap(boxes)];
+		const frame = () => boxes(renderLayoutFrame(root, 160, 60, () => {}).root);
+		const nav = frame().find(box => / MAIN +PROF /.test(stripAnsi(box.component.render(box.rect.width)[0] ?? "")) && typeof box.component.getContentWidth !== "function");
+		const x = stripAnsi(nav.component.render(nav.rect.width)[0]).indexOf("PROF");
+		assert.ok(x >= 0, "PROFILE tab is visible");
+		nav.component.handleMouse({ type: "click", button: "left", x, y: 0, width: 50, height: 3 });
+		const profile = () => stripAnsi(frame().find(box => typeof box.component.getContentWidth === "function").component.render(50).join("\n"));
+		const payload = { schema: "local-cpamc.verified-quota/v1", fetchedAt: now, windows: [
+			{ upstream: "codex", label: "5h", seconds: 18_000, usedPercent: 100, resetAt: now + 18_000_000, account: "fixture-private-account" },
+			{ upstream: "antigravity", label: "window", seconds: 0, usedPercent: 25, resetAt: now + 3_600_000 },
+		] };
+		const publish = (event: unknown) => pi.events.emit("local-cpamc:verified-quota/v1", event);
+		assert.match(profile(), /Run \/gentle:usage to fetch/);
+		publish({ ...payload, windows: [] });
+		await settle();
+		assert.doesNotMatch(profile(), /cpamc · updated/);
+		const before = renders;
+		publish(payload);
+		await settle();
+		assert.ok(renders > before, "a new event repaints the currently scoped provider");
+		assert.match(profile(), /QUOTAS[\s\S]*cpamc · updated just now/);
+		assert.match(profile(), /Codex 5h\s+[▰▱]+\s+100%/);
+		assert.match(profile(), /Antigravity window\s+[▰▱]+\s+25%/);
+		assert.match(profile(), /ROUTING[\s\S]*worker[^\n]*cpamc\/fixture-model/);
+		now += 60_000;
+		publish({ ...payload, fetchedAt: now, windows: [{ ...payload.windows[0], usedPercent: 60 }] });
+		await settle();
+		assert.match(profile(), /updated just now[\s\S]*Codex 5h\s+[▰▱]+\s+60%/);
+		assert.doesNotMatch(profile(), /Antigravity|fixture-private/);
+		assert.equal(cooldown.available("cpamc/fixture-model", now), true);
+		assert.equal(requests, 0);
 	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
 });
 

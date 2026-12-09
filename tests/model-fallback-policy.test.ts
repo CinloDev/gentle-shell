@@ -75,6 +75,41 @@ test("NaN's per-model quota snapshot is advisory and never cools a NaN model or 
 	assert.equal(cooldown.available("nan/glm5.3", 3_000), false, "a real quota error from NaN still cools the model");
 });
 
+test("OpenCode Go plan usage is advisory, but real quota errors still select the fallback", () => {
+	const cooldown = new ModelCooldown();
+	const primary = "opencode-go/model-a";
+	const chain = [{ model: "opencode-go/model-b" }];
+	const snapshot = { provider: "opencode-go", limits: [{ name: "Shared", limitReached: true, windows: [{ usedPercent: 100, resetAt: 90_000 }] }] };
+	syncUsageCooldown(snapshot, cooldown, 1_000);
+	assert.deepEqual(pickModel(primary, chain, { cooldown, now: 2_000 }), { model: primary, fallback: false });
+	cooldown.mark(primary, C.QUOTA, 2_000);
+	syncUsageCooldown(snapshot, cooldown, 3_000);
+	assert.equal(cooldown.reason(primary, 3_000), C.QUOTA);
+	assert.deepEqual(pickModel(primary, chain, { cooldown, now: 3_000 }), { model: "opencode-go/model-b", fallback: true });
+});
+
+test("CPAMC upstream usage is advisory, but real errors still select the fallback", () => {
+	const cooldown = new ModelCooldown();
+	const primary = "cpamc/codex";
+	const chain = [{ model: "cpamc/other" }];
+	const snapshot = { provider: "cpamc", limits: [{ name: "Codex", limitReached: false, windows: [{ usedPercent: 100, resetAt: 90_000 }] }] };
+	syncUsageCooldown(snapshot, cooldown, 1_000);
+	assert.deepEqual(pickModel(primary, chain, { cooldown, now: 2_000 }), { model: primary, fallback: false });
+	cooldown.mark(primary, C.QUOTA, 2_000);
+	syncUsageCooldown(snapshot, cooldown, 3_000);
+	assert.equal(cooldown.reason(primary, 3_000), C.QUOTA);
+	assert.deepEqual(pickModel(primary, chain, { cooldown, now: 3_000 }), { model: "cpamc/other", fallback: true });
+});
+
+test("neighboring provider IDs still use their readings for cooldowns", () => {
+	const cooldown = new ModelCooldown();
+	for (const provider of ["opencode", "opencode-go-custom", "cpamc-custom"]) {
+		syncUsageCooldown({ provider, limits: [{ limitReached: true, windows: [{ usedPercent: 100, resetAt: 90_000 }] }] }, cooldown, 1_000);
+		assert.equal(cooldown.reason(`${provider}/model`, 2_000), C.QUOTA);
+		assert.equal(cooldown.available(`${provider}/model`, 90_000), true);
+	}
+});
+
 test("a full window whose reset already passed is a stale reading and blocks nothing", () => {
 	const cooldown = new ModelCooldown();
 	syncUsageCooldown({ provider: "anthropic", limits: [{ name: "plan", limitReached: false, windows: [{ usedPercent: 100, resetAt: 500 }] }] }, cooldown, 1_000);
