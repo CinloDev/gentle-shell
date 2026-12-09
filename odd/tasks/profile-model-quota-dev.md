@@ -9,8 +9,8 @@ Delivery: local only, no push; forecast under 400 authored lines for T1.
 - S4: “http://127.0.0.1:9317/ estan aca”
 
 ## Tasks
-- [x] T1 — S1–S3: Opt-in OpenCode Go usage source for PROFILE; independent re-verify PASS (80 focused + 1 PROFILE). Risk: item 2 (API credential handling). Commit: pending.
-- [x] T2 — S1–S4: Safe CPAMC quota integration using a verified source; publisher seam passes mocked checks; bridge focused/COMPOSED pass; independent T2 verification blocked by verifier quota (429). Risk: item 2 (event sanitization and management credential isolation). Commit: pending.
+- [x] T1 — S1–S3: Opt-in OpenCode Go usage source for PROFILE; independent re-verify PASS (80 focused + 1 PROFILE). Risk: item 2 (API credential handling). Commit: b2e8a6d84 (local, no push).
+- [x] T2 — S1–S4: Safe CPAMC quota integration using a verified source; publisher seam passes mocked checks; bridge focused/COMPOSED pass; independent T2 verification blocked by verifier quota (429). Risk: item 2 (event sanitization and management credential isolation). Commit: b2e8a6d84 (local, no push).
 
 ## Log
 - L1. quiero q hagamso una extension, o usemos la q teniemos de usage, o revisa en joker-pi a ver q extension usa, talvez la podemos usar aca tamb, asi nos da la cuota de los modelos. eso lo podriamoc conectar a nuetsro prof. pero eso solo seria para nosotros, asi q sacamos una rama solo de develop
@@ -27,3 +27,4 @@ Delivery: local only, no push; forecast under 400 authored lines for T1.
 - L11. T2 worker focused RED 26 passed / 3 failed, GREEN 29/29; PROFILE RED 0/1 and GREEN 1/1. Parent connected the actual external publisher and the actual bridge on one mocked Pi event bus: 1/1 pass, upstream rows reached the source intact without exposing account fields or generating new calls; an invalid-only subsequent read preserved the previous snapshot. The combined checks, final typecheck comparison, and independent T2 verification were launched.
 - L13. Independent T2 re-verify PASS (mxfu9and-8-w5h2): scratch work+baseline 230a9f40d, focused 29/29, PROFILE CPAMC 1/1, diff-check clean; publisher inspected post-/usage only, sanitized windows, no keys/accounts; opt-in, cache-only, advisory, no extra proxy calls. No blockers.
 - L14. Independent T1 re-verify PASS (mxfuasiq-9-knsa): 80/80 focused, PROFILE Go 1/1, diff-check clean; key only in Authorization header, redirect error, no logging. Both T1 and T2 verified; single feature commit follows (shared advisory set + composed tests make split artificial; ~525 authored lines for both providers requested together).
+- L15. Committed b2e8a6d84 locally on feat/profile-model-quota-dev (10 files, 526 insertions). No push. External cinlo-dotfiles /usage publisher edits remain uncommitted by design.
