@@ -89,3 +89,28 @@ test("CPAMC accepts only bounded, wholly valid and strictly newer snapshots", as
 	] });
 	assert.equal(fetchCalls(), 0);
 });
+
+test("CPAMC forwards the accepted per-window models binding and drops no valid binding", async () => {
+	const { send, sources, read } = await setup();
+	const bound = { ...rolling, models: ["gpt-5.5", "codex-mini"] };
+	send({ ...payload, windows: [bound, window] });
+	assert.equal(sources.length, 1);
+	const snapshot = await read(undefined, fetchedAt);
+	assert.deepEqual(snapshot?.limits[0].windows[0].models, ["gpt-5.5", "codex-mini"]);
+	assert.equal("models" in (snapshot?.limits[1].windows[0] ?? {}), false);
+	bound.models.push("late-model");
+	assert.deepEqual((await read(undefined, fetchedAt))?.limits[0].windows[0].models, ["gpt-5.5", "codex-mini"]);
+});
+
+test("CPAMC rejects a malformed models binding without replacing the previous snapshot", async () => {
+	const { send, sources, read } = await setup();
+	send(payload);
+	assert.equal(sources.length, 1);
+	const first = await read(undefined, fetchedAt);
+	const badBindings: unknown[] = ["gpt-5.5", [123], [""], ["bad model!"], ["x".repeat(129)], Array(33).fill("m"), [null]];
+	for (const models of badBindings) {
+		send({ ...payload, fetchedAt: fetchedAt + 1, windows: [{ ...rolling, models }] });
+	}
+	assert.equal(sources.length, 1);
+	assert.deepEqual(await read(undefined, fetchedAt + 60_000), first);
+});

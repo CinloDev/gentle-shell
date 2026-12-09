@@ -121,7 +121,7 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 		const visibleLimits = matched.length ? matched : limits;
 		const rows = visibleLimits.flatMap(limit => limit.windows
 			.filter(window => Number.isFinite(window.usedPercent) && (matched.length ? routed.get(usage.provider)!.has(limit.name) : true))
-			.map(window => ({ name: [limit.name, window.label].filter(Boolean).join(" "), window, reset: compactReset(window.resetAt, now) })));
+			.map(window => ({ name: [limit.name, window.label].filter(Boolean).join(" "), window, reset: compactReset(window.resetAt, now), models: Array.isArray(window.models) ? window.models.filter((model): model is string => typeof model === "string" && model.length > 0) : [] })));
 		// One provider owns one column grid. The gauge gets priority: names take
 		// their natural width capped at half the row, the gauge claims up to its
 		// 16-cell budget, and the compact reset suffix appears only when a
@@ -140,6 +140,10 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 			const percent = `${Math.round(row.window.usedPercent)}%`.padStart(4);
 			const tail = showReset && row.reset ? theme.fg("muted", ` · ${row.reset}`) : "";
 			quotaBody.push(renderPanelRow(width, `${theme.fg("muted", name)} ${paintGauge(row.window.usedPercent, theme, cells, snapshot.gauge)} ${theme.fg("text", percent)}${tail}`));
+			// A validated per-window models binding paints as muted secondary text
+			// on its own indented line; windows without one keep today's rows
+			// byte-identical and the gauge grid never shifts for them.
+			if (row.models.length) quotaBody.push(renderPanelRow(width, theme.fg("muted", truncateToWidth(`↳ ${row.models.join(", ")}`, room, "…"))));
 		}
 	}
 	if (!quotaBody.length) {

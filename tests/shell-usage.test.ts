@@ -743,3 +743,40 @@ test("Codex's main limit covers the whole provider; its extra limits cover one m
 	const usage = parseCodexUsage(CODEX_PAYLOAD, NOW);
 	assert.deepEqual(usage.limits.map((limit) => [limit.name, limit.scope]), [["codex", "provider"], ["codex_spark", undefined]]);
 });
+
+test("parseProviderUsage accepts an optional validated models binding on windows", () => {
+	const withModels = structuredClone(VALID_SOURCE_USAGE);
+	withModels.limits[0].windows[0].models = ["gpt-5.5", "claude-opus-4-6"];
+	withModels.limits[0].windows[1].models = [];
+	const parsed = parseProviderUsage(withModels, "acme-cloud");
+	assert.ok(parsed);
+	assert.deepEqual(parsed.limits[0].windows[0].models, ["gpt-5.5", "claude-opus-4-6"]);
+	assert.equal(parsed.limits[0].windows[1].models, undefined, "an empty binding stays absent so today's rows are unchanged");
+	withModels.limits[0].windows[0].models.push("late-model");
+	assert.deepEqual(parsed.limits[0].windows[0].models, ["gpt-5.5", "claude-opus-4-6"], "the recorded binding is a copy");
+});
+
+test("parseProviderUsage keeps windows without a models binding byte-identical", () => {
+	const parsed = parseProviderUsage(structuredClone(VALID_SOURCE_USAGE), "acme-cloud");
+	assert.ok(parsed);
+	assert.equal("models" in parsed.limits[0].windows[0], false);
+	assert.equal("models" in parsed.limits[0].windows[1], false);
+});
+
+test("parseProviderUsage rejects a malformed models binding", () => {
+	const cases: unknown[] = [
+		"gpt-5.5",
+		[123],
+		[""],
+		["  "],
+		["bad model!"],
+		["ok", 7],
+		["x".repeat(129)],
+		Array(33).fill("m"),
+	];
+	for (const models of cases) {
+		const usage = structuredClone(VALID_SOURCE_USAGE);
+		(usage.limits[0].windows[0] as unknown as Record<string, unknown>).models = models;
+		assert.equal(parseProviderUsage(usage, "acme-cloud"), undefined, `models: ${JSON.stringify(models)?.slice(0, 80)}`);
+	}
+});

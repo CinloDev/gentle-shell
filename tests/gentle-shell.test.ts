@@ -1104,6 +1104,44 @@ test("PROFILE shows freshly published CPAMC upstream windows without fetching", 
 	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
 });
 
+test("PROFILE shows a routed model its bound models and an unmapped window today's rows", async t => {
+	const { default: installCpamcUsage } = await import("../dev/local-cpamc-usage.ts");
+	const home = scopedDoubleEscCancelConfigHome(t);
+	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });
+	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "off", gitHistory: "on", diff: "off", tree: "off", profile: "on" }));
+	writeProfilesStore(home, { team: { worker: { model: "cpamc/routed-model" } } }, "team");
+	const { pi, handlers } = fakePi();
+	let now = Date.parse("2030-01-01T00:00:00Z");
+	gentleShell(pi, { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" }, {
+		now: () => now,
+		fetch: async () => { throw new Error("composed cpamc display must not fetch"); },
+	});
+	installCpamcUsage(pi);
+	const { ctx, ui } = fakeContext();
+	await fire(handlers, "session_start", ctx);
+	await settle();
+	const root = new VStack([{ component: { render: () => ["TRANSCRIPT"], invalidate() {} }, basis: 0, grow: 1 }]);
+	const host = { mode: "fullscreen", terminal: { rows: 60, columns: 160 }, layoutRoot: root, requestRender() {} };
+	const footer = (ui.footerFactory as any)(host, plainTheme, { getGitBranch: () => "main", getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} });
+	try {
+		const boxes = (box: any): any[] => [box, ...(box.children ?? []).flatMap(boxes)];
+		const frame = () => boxes(renderLayoutFrame(root, 160, 60, () => {}).root);
+		const nav = frame().find(box => / MAIN +PROF /.test(stripAnsi(box.component.render(box.rect.width)[0] ?? "")) && typeof box.component.getContentWidth !== "function");
+		nav.component.handleMouse({ type: "click", button: "left", x: stripAnsi(nav.component.render(nav.rect.width)[0]).indexOf("PROF"), y: 0, width: 50, height: 3 });
+		const profile = () => stripAnsi(frame().find(box => typeof box.component.getContentWidth === "function").component.render(50).join("\n"));
+		pi.events.emit("local-cpamc:verified-quota/v1", { schema: "local-cpamc.verified-quota/v1", fetchedAt: now, windows: [
+			{ upstream: "codex", label: "5h", seconds: 18_000, usedPercent: 10, resetAt: now + 18_000_000, models: ["routed-model", "sibling-model"] },
+			{ upstream: "antigravity", label: "window", seconds: 0, usedPercent: 25, resetAt: now + 3_600_000 },
+		] });
+		await settle();
+		assert.match(profile(), /QUOTAS[\s\S]*cpamc · updated just now/);
+		assert.match(profile(), /Codex 5h\s+[▰▱]+\s+10%[\s\S]*routed-model, sibling-model/);
+		const antigravityLine = profile().split("\n").find(line => line.includes("Antigravity window")) ?? "";
+		assert.match(antigravityLine, /Antigravity window\s+[▰▱]+\s+25%/);
+		assert.doesNotMatch(antigravityLine, /routed-model|sibling-model/);
+	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
+});
+
 test("PROFILE quota hint click fetches the scoped providers and a profile change refreshes the new scope", async t => {
 	const home = scopedDoubleEscCancelConfigHome(t);
 	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });

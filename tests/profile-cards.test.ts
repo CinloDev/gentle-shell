@@ -318,3 +318,31 @@ test("profile cards declare their card groups so a transparent rail frames each 
 		assert.ok(/PROFILE|MODEL|QUOTAS|ROUTING/.test(rows[group.start]), rows[group.start]);
 	}
 });
+
+test("PROFILE quotas paint a validated per-window models binding as secondary text", () => {
+	const now = 1_788_600_000_000;
+	const quotas = [{ provider: "cpamc", plan: undefined, fetchedAt: now, limits: [
+		{ name: "Codex", limitReached: false, windows: [{ label: "5h", usedPercent: 10, windowSeconds: 18_000, resetAt: null, models: ["gpt-5.5", "codex-mini"] }] },
+		{ name: "Antigravity", limitReached: false, windows: [{ label: "window", usedPercent: 20, windowSeconds: 0, resetAt: null }] },
+	] }];
+	const text = plain(renderProfileCards({ routing: [], quotas, now }, theme, 70)).join("\n");
+	assert.match(text, /Codex 5h[\s\S]*10%[\s\S]*gpt-5\.5, codex-mini/);
+	assert.match(text, /Antigravity window\s+[▰▱]+\s+20%(?!.*gpt-5\.5)/);
+});
+
+test("PROFILE quotas without a models binding render exactly as today", () => {
+	const now = 1_788_600_000_000;
+	const limits = [{ name: "Codex", limitReached: false, windows: [{ label: "5h", usedPercent: 10, windowSeconds: 18_000, resetAt: null }] }];
+	const bare = plain(renderProfileCards({ routing: [], quotas: [{ provider: "cpamc", plan: undefined, fetchedAt: now, limits }], now }, theme, 70)).join("\n");
+	const emptyModels = plain(renderProfileCards({ routing: [], quotas: [{ provider: "cpamc", plan: undefined, fetchedAt: now, limits: [{ name: "Codex", limitReached: false, windows: [{ label: "5h", usedPercent: 10, windowSeconds: 18_000, resetAt: null, models: [] }] }] }], now }, theme, 70)).join("\n");
+	assert.equal(emptyModels, bare, "an empty binding keeps today's rows byte-identical");
+	assert.doesNotMatch(bare, /gpt-|, /);
+});
+
+test("PROFILE quotas leave the Go shared-allowance rows unchanged", () => {
+	const now = 1_788_600_000_000;
+	const quotas = [{ provider: "opencode-go", plan: undefined, fetchedAt: now, limits: [{ name: "Shared", limitReached: false, windows: [{ label: "5h", usedPercent: 0, windowSeconds: 18_000, resetAt: now + 3_600_000 }] }] }];
+	const text = plain(renderProfileCards({ routing: [], quotas, now }, theme, 70)).join("\n");
+	assert.match(text, /Shared 5h\s+[▰▱]+\s+0%/);
+	assert.doesNotMatch(text, /, |· gpt|· claude/);
+});
