@@ -25,6 +25,8 @@ export type ProfileCardsSnapshot = {
 	quotas?: readonly ProviderUsage[];
 	/** Display-only sample; never scoped to the profile or treated as a fetched reading. */
 	previewQuota?: Pick<ProviderUsage, "provider" | "plan" | "limits">;
+	/** Anonymous real local Codex reading; never routed or placed in the live usage store. */
+	localCodexQuota?: ProviderUsage;
 	/** Host clock for the shared reset-label policy; no clock or polling here. */
 	now?: number;
 	/** Already-resolved host gauge styling; painting never reads theme files. */
@@ -159,6 +161,10 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 		quotaBody.push(renderPanelRow(width, theme.fg("muted", snapshot.quotas?.length ? "No cached quotas match this profile's routing" : "Run /gentle:usage to fetch")));
 	}
 	if (snapshot.previewQuota) appendQuota(snapshot.previewQuota, snapshot.now ?? 0);
+	if (snapshot.localCodexQuota) {
+		const now = snapshot.now ?? snapshot.localCodexQuota.fetchedAt;
+		appendQuota(snapshot.localCodexQuota, now, updatedAgo(snapshot.localCodexQuota.fetchedAt, now));
+	}
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {
 			const arrow = ` ${LINK} `;

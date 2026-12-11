@@ -159,6 +159,7 @@ import { releaseSidebarHover, setSidebarHover, sidebarHeader, sidebarPart, sideb
 import { installSidebar, invalidateSidebar, narrowStatusOwner, SIDEBAR_BREAKPOINT, STATUS_OWNER } from "../lib/shell-sidebar-layout.ts";
 import { SidebarGitCards } from "../lib/git-cards.ts";
 import { buildProfileCards, LOCAL_QUOTA_PREVIEW_REQUEST, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
+import { LOCAL_CODEX_QUOTA_EVENT, parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
 import { buildEngramCards, deriveEngramCloudSnapshot, engramCardsDigest, engramDashboardUrl, parseEngramEnrollment, parseEngramHealth, parseEngramObservationList, parseEngramStats, type EngramCardId, type EngramObservationSnapshot, type EngramCardsSnapshot } from "../lib/engram-cards.ts";
 import { ENGRAM_DEFAULT_PORT } from "../lib/gentle-shell-bundled.ts";
 import { discoverSidebarGitRoots, type SidebarGitRoots } from "../lib/sidebar-git-roots.ts";
@@ -2186,7 +2187,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 	// USAGE_SOURCE_EVENT subscription below.
 	const usageSources = new UsageSourceRegistry();
 	let renderHost: ShellRenderHost | undefined;
-	// Local preview has no entry in the live usage store, source registry or routing policy.
+	// Neither local display has an entry in the live usage store, source registry or routing policy.
 	let previewQuota: ProfileCardsSnapshot["previewQuota"];
 	const unsubscribeQuotaPreview = pi.events.on(LOCAL_QUOTA_PREVIEW_REQUEST, (payload: unknown) => {
 		if (payload !== null || previewQuota) return;
@@ -2198,6 +2199,14 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				{ label: "week", usedPercent: 61, windowSeconds: 604_800, resetAt: null },
 			] }],
 		};
+		renderHost?.requestRender();
+	});
+	let localCodexQuota: ProfileCardsSnapshot["localCodexQuota"];
+	const unsubscribeLocalCodexQuota = pi.events.on(LOCAL_CODEX_QUOTA_EVENT, (payload: unknown) => {
+		let reading: ProviderUsage | undefined;
+		try { reading = parseLocalCodexDisplay(payload); } catch { return; }
+		if (!reading) return;
+		localCodexQuota = reading;
 		renderHost?.requestRender();
 	});
 	// The 5-minute rule is per provider: one provider's fetch cannot leave the
@@ -3475,6 +3484,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				routing: profileReader.routes(),
 				quotas: usage.all(),
 				previewQuota,
+				localCodexQuota,
 				now: deps.now(),
 			});
 			// Store recordings are replaced normalized objects, including when timestamps
@@ -3484,12 +3494,12 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 			let profileUsageId = 0;
 			const profileUsageKey = () => {
 				const now = deps.now();
-				const live = usage.all().map(reading => {
+				const readingKey = (reading: ProviderUsage) => {
 					let id = profileUsageIds.get(reading);
 					if (id === undefined) { id = ++profileUsageId; profileUsageIds.set(reading, id); }
 					return [id, profileQuotaTimeKey(reading, now)];
-				});
-				return [live, previewQuota !== undefined];
+				};
+				return [usage.all().map(readingKey), previewQuota !== undefined, localCodexQuota && readingKey(localCodexQuota)];
 			};
 			const profileCollapsed = new Set<ProfileCardId>();
 			let profileHover: ProfileCardId | undefined;
@@ -4117,6 +4127,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		unsubscribeReview();
 		unsubscribeJobs();
 		unsubscribeQuotaPreview();
+		unsubscribeLocalCodexQuota();
 		runningJobs = undefined;
 		stopProfilePoll();
 		oddPhaseRegistry.clear(ctx.sessionManager.getSessionId());

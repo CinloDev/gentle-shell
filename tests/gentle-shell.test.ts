@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test, { after, afterEach, type TestContext } from "node:test";
 import { initTheme, type ExtensionAPI, type ExtensionContext, type SlashCommandInfo, type SourceInfo } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, matchesKey, stripTerminalSequences as stripAnsi, TuiAltScreen, TuiMainScreen, VStack, visibleWidth, type Terminal, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
@@ -986,7 +987,7 @@ test("PROFILE quotas repaint cached providers at identical timestamps without fe
 	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
 });
 
-test("local quota preview appends sample data below live rows in the same PROFILE QUOTAS card", async t => {
+test("local quota preview and local Codex quota refresh stay below live rows in PROFILE QUOTAS", async t => {
 	const { default: installPreview } = await import("../dev/local-provider-quotas.ts");
 	const home = scopedDoubleEscCancelConfigHome(t);
 	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });
@@ -1000,7 +1001,23 @@ test("local quota preview appends sample data below live rows in the same PROFIL
 		fetch: async () => { requests++; throw new Error("fixture test: no transport calls expected"); },
 	});
 	const existingCommands = [...commands];
-	installPreview(pi);
+	const localRequests: string[] = [];
+	let localMode: "unavailable" | "partial" | "healthy" = "unavailable";
+	installPreview(pi, {
+		now: () => now,
+		readKey: () => "fixture-management-key",
+		transport: async (url, _options, body) => {
+			localRequests.push(url.pathname);
+			if (localMode === "unavailable") throw new Error("fixture-management-key: private relay detail");
+			const data = body === undefined ? { files: ["fixture-account-a", "fixture-account-b"].map(auth_index => ({ provider: "codex", account_type: "oauth", disabled: false, auth_index })) }
+				: JSON.parse(body).auth_index === "fixture-account-b" && localMode === "partial" ? { status_code: 502, body: "private relay body" }
+				: { status_code: 200, body: JSON.stringify({ rate_limit: {
+					primary_window: { limit_window_seconds: 18_000, used_percent: localMode === "partial" ? 99 : 82, reset_after_seconds: 3800 },
+					secondary_window: { limit_window_seconds: 604_800, used_percent: 34 },
+				} }) };
+			return Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { statusCode: 200 });
+		},
+	});
 	const { ctx, ui } = fakeContext();
 	const keyProviders: string[] = [];
 	ctx.modelRegistry.getApiKeyForProvider = async provider => { keyProviders.push(provider); return undefined; };
@@ -1053,13 +1070,57 @@ test("local quota preview appends sample data below live rows in the same PROFIL
 		assert.doesNotMatch(after, /\b19%/, "the sample bypasses scoping, not the live CPAMC reading");
 		assert.match(before, /ROUTING[\s\S]*worker[^\n]*openai-codex\/gpt-5\.5/);
 		assert.equal(after.split("ROUTING")[1].trimEnd(), before.split("ROUTING")[1].trimEnd(), "routing rows and count are unchanged apart from viewport padding");
-		assert.deepEqual([...commands], [...existingCommands, ["local-quotas-preview", preview]]);
 		assert.deepEqual(liveUsage.read("openai-codex"), codex);
 		assert.deepEqual(liveUsage.read("cpamc"), cpamc);
 		assert.equal(cooldown.available("cpamc/fixture-model", now), false, "the sample cannot clear a live cooldown");
 		assert.deepEqual(keyProviders, keysBefore);
 		assert.equal(requests, 0);
 		assert.deepEqual(ui.notices, [...noticesBefore, "Showing CPAMC sample data in PROFILE → QUOTAS. These are not account quotas."]);
+		assert.deepEqual(localRequests, [], "startup, navigation, preview and live recording never read local Codex");
+		const entriesBeforeRefresh = [...ctx.sessionManager.getEntries()];
+		const refresh = commands.get("local-quotas-refresh");
+		assert.ok(refresh);
+		assert.deepEqual([...commands], [...existingCommands, ["local-quotas-preview", preview], ["local-quotas-refresh", refresh]]);
+		await refresh.handler("", ctx);
+		const failed = "Local Codex quota refresh failed: no usable reading. Previous readings, if any, were kept.";
+		assert.equal(ui.notices.at(-1), failed);
+		assert.equal(profile(), after, "an initial live failure never publishes a fixture or other reading");
+		const event = "gentle-pi:local-codex-quota/v1";
+		const fiveHour = { usedPercent: 99, resetAt: null };
+		for (const accounts of [[{ fiveHour, label: "arbitrary label" }], [{ fiveHour: { ...fiveHour, usedPercent: 101 } }], [{ fiveHour: { ...fiveHour, resetAt: "injected reset label" } }], Array(9).fill({ fiveHour })]) {
+			pi.events.emit(event, { fetchedAt: now, partial: false, accounts });
+			assert.equal(profile(), after, "the display seam rejects malformed or oversized payloads");
+		}
+		(ctx.model as { provider: string }).provider = "ecpa";
+		const ecpaBefore = profile();
+		localMode = "partial";
+		const rendersAtRefresh = renders;
+		await refresh.handler("", ctx);
+		assert.ok(renders > rendersAtRefresh);
+		const partial = profile();
+		assert.match(partial, /ecpa · gpt-5\.5[\s\S]*QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*47%[\s\S]*Demo \(sample data\)[\s\S]*61%[\s\S]*Local Codex · real · partial[\s\S]*5h\s+[▰▱]+\s+99% · 1h 3m[\s\S]*week\s+[▰▱]+\s+34%[\s\S]*ROUTING/);
+		assert.equal(ui.notices.at(-1), "Refreshed real local Codex quotas in PROFILE → QUOTAS (partial: some readings were omitted).");
+		assert.doesNotMatch(partial, /fixture-account|fixture-management-key|private relay|\b19%/);
+		localMode = "healthy";
+		await refresh.handler("", ctx);
+		const healthy = profile();
+		assert.match(healthy, /Local Codex · real · updated just now[\s\S]*#1 5h\s+[▰▱]+\s+82%[\s\S]*#2 5h\s+[▰▱]+\s+82%/);
+		assert.doesNotMatch(healthy, /partial|\b99%/, "a successful refresh at the same clock time replaces the partial display");
+		assert.equal(healthy.split("ROUTING")[1].trimEnd(), ecpaBefore.split("ROUTING")[1].trimEnd());
+		localMode = "unavailable";
+		await refresh.handler("", ctx);
+		assert.equal(profile(), healthy, "a live failure keeps the last good display");
+		assert.deepEqual(ui.notices, [...noticesBefore, "Showing CPAMC sample data in PROFILE → QUOTAS. These are not account quotas.", failed,
+			"Refreshed real local Codex quotas in PROFILE → QUOTAS (partial: some readings were omitted).", "Refreshed real local Codex quotas in PROFILE → QUOTAS.", failed]);
+		assert.deepEqual(localRequests, ["/v8/management/credentials", "/v8/management/credentials", "/v8/management/requests/api-call", "/v8/management/requests/api-call",
+			"/v8/management/credentials", "/v8/management/requests/api-call", "/v8/management/requests/api-call", "/v8/management/credentials"]);
+		assert.deepEqual(liveUsage.read("openai-codex"), codex);
+		assert.deepEqual(liveUsage.read("cpamc"), cpamc);
+		assert.equal(liveUsage.read("ecpa").providers.some(provider => provider.snapshot !== undefined || provider.refreshable), false);
+		assert.equal(cooldown.available("cpamc/fixture-model", now), false);
+		assert.deepEqual(keyProviders, keysBefore);
+		assert.equal(requests, 0, "no live usage or registered provider transport was called");
+		assert.deepEqual(ctx.sessionManager.getEntries(), entriesBeforeRefresh, "local quota refresh does not persist session entries");
 	} finally { liveUsage.dispose(); footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
 });
 
