@@ -60,25 +60,29 @@ function leftTone(left: number): GaugeTone {
 }
 
 /**
- * Local account quotas: a provider header ("Antigravity · partial · just now", "% left" on the right),
- * then each account's name with its windows indented below. Columns are laid out from the right edge:
- * reset time, percent left, then the bar; the window label takes the remaining room on the left.
+ * Local account quotas: a provider header ("Antigravity · partial · just now", "% left" on the right)
+ * with the provider name accented, then each account's name with its windows indented below.
+ * Columns are laid out from the right edge: reset time, percent left, then the bar, which takes
+ * all the room left after the shortest label column. A thin rule separates it from a previous provider.
  */
-function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTheme, width: number, gauge?: GaugePaint): string[] {
+function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTheme, width: number, gauge?: GaugePaint, separated = false): string[] {
 	const out: string[] = [];
 	const room = Math.max(0, width - PANEL_ROW_INDENT);
+	if (separated) out.push(renderPanelRow(width, theme.fg("borderMuted", "─".repeat(room))));
 	const plan = usage.plan?.replace(/^real(?: · )?/, "");
-	const header = [usage.provider.replace(/^Local /, ""), plan, updatedAgo(usage.fetchedAt, now).replace(/^updated /, "")].filter(Boolean).join(" · ");
+	const name = usage.provider.replace(/^Local /, "");
+	const header = truncateToWidth([name, plan, updatedAgo(usage.fetchedAt, now).replace(/^updated /, "")].filter(Boolean).join(" · "), Math.max(1, room - 7), "…");
+	const nameEnd = Math.min(name.length, header.length);
 	const legend = "% left";
-	out.push(renderPanelRow(width, theme.fg("text", truncateToWidth(header, Math.max(1, room - legend.length - 1), "…")), theme.fg("muted", legend)));
+	out.push(renderPanelRow(width, theme.fg("accent", header.slice(0, nameEnd)) + (header.length > nameEnd ? theme.fg("muted", header.slice(nameEnd)) : ""), theme.fg("muted", legend)));
 	const windows = usage.limits.flatMap(limit => limit.windows.filter(window => Number.isFinite(window.usedPercent)));
 	const windowRoom = Math.max(0, width - LOCAL_WINDOW_INDENT);
 	const resetWidth = Math.max(0, ...windows.map(window => visibleWidth(compactReset(window.resetAt, now))));
 	const desiredName = Math.max(1, ...windows.map(window => visibleWidth(window.label)));
 	let resetColumn = resetWidth ? resetWidth + 1 : 0;
 	const fixed = () => 6 + resetColumn; // label/bar gap, bar/percent gap, 4-column percent, then the reset column
-	let cells = Math.min(16, windowRoom - fixed() - desiredName);
-	if (cells < 4 && resetColumn) { resetColumn = 0; cells = Math.min(16, windowRoom - fixed() - desiredName); }
+	let cells = windowRoom - fixed() - desiredName;
+	if (cells < 4 && resetColumn) { resetColumn = 0; cells = windowRoom - fixed() - desiredName; }
 	cells = Math.max(2, cells);
 	const nameWidth = Math.max(1, windowRoom - fixed() - cells);
 	for (const limit of usage.limits) {
@@ -211,9 +215,8 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 		quotaBody.push(renderPanelRow(width, theme.fg("muted", snapshot.quotas?.length ? "No cached quotas match this profile's routing" : "Run /gentle:usage to fetch")));
 	}
 	if (snapshot.previewQuota) appendQuota(snapshot.previewQuota, snapshot.now ?? 0);
-	for (const local of [snapshot.localCodexQuota, snapshot.localAntigravityQuota]) {
-		if (local) quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge));
-	}
+	const locals = [snapshot.localCodexQuota, snapshot.localAntigravityQuota].filter((local): local is ProviderUsage => Boolean(local));
+	locals.forEach((local, index) => quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge, index > 0)));
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {
 			const arrow = ` ${LINK} `;

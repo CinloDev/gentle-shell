@@ -1,31 +1,21 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { LOCAL_QUOTA_PREVIEW_REQUEST } from "../lib/profile-cards.ts";
-import { LOCAL_CODEX_QUOTA_EVENT } from "../lib/local-codex-quota-display.ts";
-import { LOCAL_ANTIGRAVITY_QUOTA_EVENT } from "../lib/local-antigravity-quota-display.ts";
+import { gentlePiConfigHome } from "../lib/agent-home.ts";
+import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, localQuotaScope } from "../lib/local-quota-scope.ts";
+import { resolveSessionWorktree } from "../lib/session-worktree-registry.ts";
 import { isUsableManagementKey, listLocalCredentials, readLocalCodexQuota, type LocalCodexTransport } from "./local-codex-quota-client.ts";
 import { readLocalAntigravityQuota } from "./local-antigravity-quota-client.ts";
 import installLocalOpenCodeGoUsage from "./local-opencode-go-usage.ts";
 import { readEasyCliProxyManagementKey } from "./local-ecpa-key.ts";
 import { configuredCredentialFilter } from "./local-quota-models.ts";
 
-type LocalQuotaDeps = { readKey?: () => string | undefined; transport?: LocalCodexTransport; now?: () => number };
+type LocalQuotaDeps = { readKey?: () => string | undefined; transport?: LocalCodexTransport; now?: () => number; env?: NodeJS.ProcessEnv };
 
 const accounts = (count: number) => `${count} account${count === 1 ? "" : "s"}`;
 
-/** Pi's model ids served by the local core (any provider whose base URL is loopback port 8317). */
-function localPiModels(ctx: { modelRegistry?: { getAll(): Array<{ id: string; baseUrl?: string }> } }): string[] {
-	let all: Array<{ id: string; baseUrl?: string }> = [];
-	try { all = ctx.modelRegistry?.getAll() ?? []; } catch { return []; }
-	return all.filter(model => {
-		try {
-			const url = new URL(model.baseUrl ?? "");
-			return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.port === "8317";
-		} catch { return false; }
-	}).map(model => model.id);
-}
-
 export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: LocalQuotaDeps = {}): void {
 	installLocalOpenCodeGoUsage(pi);
+	const env = deps.env ?? process.env;
 	pi.registerCommand("local-quotas-preview", {
 		description: "Show CPAMC sample data in PROFILE → QUOTAS (not account quotas).",
 		handler: async (_args, ctx) => {
@@ -35,7 +25,7 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 	});
 	let refreshing = false;
 	pi.registerCommand("local-quotas-refresh", {
-		description: "Refresh real local Codex and Antigravity (Gemini, Claude/GPT) quotas in PROFILE → QUOTAS for the accounts your local models use (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",
+		description: "Refresh real local Codex and Antigravity (Gemini, Claude/GPT) quotas in PROFILE → QUOTAS for the active orchestrator and profile routes (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",
 		handler: async (args, ctx) => {
 			const notify = (message: string, kind: "info" | "warning") => { if (ctx.hasUI) ctx.ui.notify(message, kind); };
 			if (args.trim()) {
@@ -46,6 +36,19 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 				notify("A local quota refresh is already running.", "info");
 				return;
 			}
+			const activeScope = () => {
+				const sessionId = ctx.sessionManager.getSessionId();
+				const routes = localQuotaRouteIds({
+					sessionId, cwd: ctx.cwd, configHome: gentlePiConfigHome(env), resolveWorktree: resolveSessionWorktree, env,
+				}, ctx.modelRegistry);
+				const ids = localQuotaModelIds(routes, ctx.model);
+				return { ids, scopeId: localQuotaScope(sessionId, ids) };
+			};
+			const scope = activeScope();
+			if (!scope.ids.length) {
+				notify("No local EasyCLIProxyAPI models are used by this session's orchestrator or profile routes.", "info");
+				return;
+			}
 			refreshing = true;
 			try {
 				const key = deps.readKey ? deps.readKey() : process.env.CLIPROXYAPI_MANAGEMENT_KEY || readEasyCliProxyManagementKey();
@@ -54,27 +57,32 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 					return;
 				}
 				const files = await listLocalCredentials(key, deps.transport);
-				// Show only the accounts and model groups Pi can actually route to.
-				const filter = files && await configuredCredentialFilter(files, key, deps.transport, localPiModels(ctx));
-				const [codex, antigravity] = files
-					? await Promise.all([readLocalCodexQuota(files, key, deps.transport, deps.now, filter), readLocalAntigravityQuota(files, key, deps.transport, deps.now, filter)])
-					: [undefined, undefined];
+				if (!files) {
+					notify("Local quota refresh failed: no usable reading. Previous readings, if any, were kept.", "warning");
+					return;
+				}
+				const { filter, partial: incompleteMatches } = await configuredCredentialFilter(files, key, deps.transport, scope.ids);
+				const [cx, ag] = await Promise.all([
+					readLocalCodexQuota(files, key, deps.transport, deps.now, filter),
+					readLocalAntigravityQuota(files, key, deps.transport, deps.now, filter),
+				]);
+				if (activeScope().scopeId !== scope.scopeId) {
+					notify("Local quota refresh discarded: the session's local models changed. Run /local-quotas-refresh again.", "info");
+					return;
+				}
+				const codex = cx.status === "success" ? cx.reading : null;
+				const antigravity = ag.status === "success" ? ag.reading : null;
+				pi.events.emit(LOCAL_PROVIDER_QUOTAS_EVENT, { scope: scope.scopeId, codex, antigravity });
 				const parts: string[] = [];
-				let partial = false;
-				if (codex?.status === "success") {
-					pi.events.emit(LOCAL_CODEX_QUOTA_EVENT, codex.reading);
-					parts.push(`Codex ${accounts(codex.reading.accounts.length)}`);
-					partial ||= codex.reading.partial;
-				}
-				if (antigravity?.status === "success") {
-					pi.events.emit(LOCAL_ANTIGRAVITY_QUOTA_EVENT, antigravity.reading);
-					parts.push(`Antigravity ${accounts(antigravity.reading.accounts.length)}`);
-					partial ||= antigravity.reading.partial;
-				}
+				if (codex) parts.push(`Codex ${accounts(codex.accounts.length)}`);
+				if (antigravity) parts.push(`Antigravity ${accounts(antigravity.accounts.length)}`);
+				const partial = incompleteMatches || codex?.partial || antigravity?.partial;
 				if (parts.length) {
 					notify(`Refreshed real local quotas in PROFILE → QUOTAS: ${parts.join(", ")}${partial ? " (partial: some readings were omitted)" : ""}.`, "info");
+				} else if (incompleteMatches || filter.size) {
+					notify("No verified local quota readings were available for this session's models.", "warning");
 				} else {
-					notify("Local quota refresh failed: no usable reading. Previous readings, if any, were kept.", "warning");
+					notify("No local quota accounts match this session's models.", "info");
 				}
 			} finally {
 				refreshing = false;

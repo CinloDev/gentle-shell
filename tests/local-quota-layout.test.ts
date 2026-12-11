@@ -4,6 +4,7 @@ import test from "node:test";
 import type { LocalCodexTransport } from "../dev/local-codex-quota-client.ts";
 import { readLocalCodexQuota } from "../dev/local-codex-quota-client.ts";
 import { readLocalAntigravityQuota } from "../dev/local-antigravity-quota-client.ts";
+import { bindSessionProfile, clearSessionProfileBinding } from "../lib/session-profile-binding.ts";
 import { configuredCredentialFilter } from "../dev/local-quota-models.ts";
 import { parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
 import { parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
@@ -81,13 +82,13 @@ test("the model filter keeps credentials whose model prefix Pi uses, with only t
 	const piModels = ["pelusa/gemini-4-hydrogen-high", "pelusa/gemini-4-hydrogen-low", "gpt-team-01/gpt-6.2-sol", "nan-cloud-model"];
 	const filter = await configuredCredentialFilter(files, "fixture-key", transport, piModels);
 	assert.deepEqual(requests.sort(), Object.keys(models).map(name => `/v8/management/credentials/models?name=${encodeURIComponent(name)}`).sort(), "disabled credentials are not looked up");
-	assert.deepEqual(filter && [...filter].map(([index, entry]) => [index, entry.groups && [...entry.groups]]), [
+	assert.deepEqual([...filter.filter].map(([index, entry]) => [index, entry.groups && [...entry.groups]]), [
 		["ag-a", ["gemini"]],
-		["ag-d", undefined],
 		["cx-a", undefined],
-	], "a failed lookup keeps the account with every group instead of hiding real data");
+	], "a failed lookup does not expose an unverified account");
+	assert.equal(filter.partial, true);
 	requests.length = 0;
-	assert.equal(await configuredCredentialFilter(files, "fixture-key", transport, []), undefined, "without local models nothing is filtered");
+	assert.deepEqual(await configuredCredentialFilter(files, "fixture-key", transport, []), { filter: new Map(), partial: false });
 	assert.deepEqual(requests, []);
 });
 
@@ -104,25 +105,33 @@ test("local quota rows group windows under accounts, show what is left and ancho
 	const rows = buildProfileCards({ routing: [], now, localCodexQuota, localAntigravityQuota }, { fg: (_role, text) => text }, 44).rows;
 	const text = plain(rows);
 	const start = text.findIndex(row => row.includes("Codex · just now"));
-	assert.deepEqual(text.slice(start, start + 9), [
+	// Window labels sit right next to the bar, which takes the rest of the row;
+	// a Gemini-only account drops the redundant "Gemini" under the Antigravity header;
+	// a thin rule separates one provider from the next.
+	assert.deepEqual(text.slice(start, start + 10), [
 		`  Codex · just now${" ".repeat(20)}% left`,
 		"  team.01",
-		`    5h${" ".repeat(17)}${"▰".repeat(3)}${"▱".repeat(13)}  19%`,
+		`    5h ${"▰".repeat(6)}${"▱".repeat(26)}  19%`,
+		`  ${"─".repeat(42)}`,
 		"  Antigravity · partial · just now    % left",
 		"  pelusa",
-		`    Gemini 5h   ${"▰".repeat(16)}  98% 4h 46m`,
-		`    Gemini week ${"▰".repeat(2)}${"▱".repeat(14)}  12% 1d 16h`,
+		`    5h   ${"▰".repeat(23)}  98% 4h 46m`,
+		`    week ${"▰".repeat(3)}${"▱".repeat(20)}  12% 1d 16h`,
 		"  torvy",
-		`    Gemini 5h   ${"▱".repeat(16)}   0%     1m`,
+		`    5h   ${"▱".repeat(23)}   0%     1m`,
 	]);
-	assert.ok(text.slice(start, start + 9).every(row => row.length <= 44), "no local row overflows the card");
-	const painted = buildProfileCards({ routing: [], now, localAntigravityQuota }, roles, 44).rows.join("\n");
-	assert.match(painted, /\x1b\[32m▰{16}\x1b\[39m[^\n]*\x1b\[37m  98%/, "plenty left paints in the normal tone");
-	assert.match(painted, /\x1b\[33m▰▰\x1b\[39m[^\n]*\x1b\[33m  12%/, "20% or less left warns");
+	assert.ok(text.slice(start, start + 10).every(row => row.length <= 44), "no local row overflows the card");
+	const painted = buildProfileCards({ routing: [], now, localCodexQuota, localAntigravityQuota }, roles, 44).rows.join("\n");
+	assert.match(painted, /\x1b\[32mCodex\x1b\[39m\x1b\[90m · just now/, "the provider name is painted in the accent tone");
+	assert.match(painted, /\x1b\[32mAntigravity\x1b\[39m\x1b\[90m · partial · just now/, "every provider header is accented");
+	assert.match(painted, /\x1b\[(?:39|30)m─{42}/, "the separator uses a border tone, not text");
+	assert.equal((painted.match(/─{42}/g) ?? []).length, 1, "no rule above the first provider");
+	assert.match(painted, /\x1b\[32m▰{23}\x1b\[39m[^\n]*\x1b\[37m  98%/, "plenty left paints in the normal tone");
+	assert.match(painted, /\x1b\[33m▰{3}\x1b\[39m[^\n]*\x1b\[33m  12%/, "20% or less left warns");
 	assert.match(painted, /\x1b\[31m   0%/, "5% or less left is an error even when the bar is empty");
 });
 
-test("the refresh command reads only accounts behind Pi's local-core models", async () => {
+test("refresh uses the live orchestrator and active profile routes, not the local catalog", async t => {
 	const { default: install } = await import("../dev/local-provider-quotas.ts");
 	type Command = { handler: (args: string, ctx: unknown) => Promise<void> };
 	const commands = new Map<string, Command>();
@@ -143,12 +152,42 @@ test("the refresh command reads only accounts behind Pi's local-core models", as
 	};
 	install({ on() {}, registerCommand: (name: string, command: Command) => commands.set(name, command), events: { emit: (event: string, payload: unknown) => events.push([event, payload]) } } as never, { readKey: () => "fixture-key", transport, now: () => now });
 	const notices: string[] = [];
+	const local = "http://127.0.0.1:8317/v1";
 	const models = [
-		{ id: "pelusa/gemini-4-hydrogen-high", baseUrl: "http://127.0.0.1:8317/v1" },
-		{ id: "unused/gemini-4-hydrogen-high", baseUrl: "https://cloud.example.test/v1" },
+		{ provider: "ecpa", id: "pelusa/gemini-4-hydrogen-high", baseUrl: local },
+		{ provider: "ecpa", id: "unused/gemini-4-hydrogen-high", baseUrl: local },
+		{ provider: "other", id: "unused/gemini-4-hydrogen-high", baseUrl: "https://cloud.example.test/v1" },
 	];
-	await commands.get("local-quotas-refresh")!.handler("", { hasUI: true, ui: { notify: (message: string) => notices.push(message) }, modelRegistry: { getAll: () => models } });
-	assert.deepEqual(asked, ["ag-a"], "a prefix Pi only reaches through another provider does not count");
-	assert.deepEqual(events, [["gentle-pi:local-antigravity-quota/v1", { fetchedAt: now, partial: false, accounts: [{ name: "pelusa", gemini: { week: { usedPercent: 25, resetAt: null } } }] }]]);
+	const sessionId = "local-quota-active-profile";
+	bindSessionProfile(sessionId, "team", {
+		researcher: { model: "ecpa/pelusa/gemini-4-hydrogen-high" },
+		duplicate: { model: "ecpa/pelusa/gemini-4-hydrogen-high" },
+		remote: { model: "other/unused/gemini-4-hydrogen-high" },
+		thinkingOnly: { thinking: "high" },
+		orchestrator: { model: "ecpa/unused/gemini-4-hydrogen-high" },
+	});
+	t.after(() => clearSessionProfileBinding(sessionId));
+	const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId }, model: models[2], hasUI: true, ui: { notify: (message: string) => notices.push(message) }, modelRegistry: { getAll: () => models } };
+	await commands.get("local-quotas-refresh")!.handler("", ctx);
+	assert.deepEqual(asked, ["ag-a"], "neither an unused local alias nor the profile's saved orchestrator counts");
+	assert.deepEqual(events, [["gentle-pi:local-provider-quotas/v1", {
+		scope: JSON.stringify([sessionId, "pelusa/gemini-4-hydrogen-high"]), codex: null,
+		antigravity: { fetchedAt: now, partial: false, accounts: [{ name: "pelusa", gemini: { week: { usedPercent: 25, resetAt: null } } }] },
+	}]]);
 	assert.deepEqual(notices, ["Refreshed real local quotas in PROFILE → QUOTAS: Antigravity 1 account."]);
+	const expected = events[0];
+	for (const ref of ["pelusa/gemini-4-hydrogen-high", "ECPA/PELUSA/GEMINI-4-HYDROGEN-HIGH"]) {
+		bindSessionProfile(sessionId, "team", { researcher: { model: ref } });
+		events.length = notices.length = asked.length = 0;
+		await commands.get("local-quotas-refresh")!.handler("", ctx);
+		assert.deepEqual({ asked, events, notices }, {
+			asked: ["ag-a"], events: [expected], notices: ["Refreshed real local quotas in PROFILE → QUOTAS: Antigravity 1 account."],
+		}, ref);
+	}
+	bindSessionProfile(sessionId, "team", { researcher: { model: "unused/gemini-4-hydrogen-high" } });
+	events.length = notices.length = asked.length = 0;
+	await commands.get("local-quotas-refresh")!.handler("", ctx);
+	assert.deepEqual({ asked, events, notices }, {
+		asked: [], events: [], notices: ["No local EasyCLIProxyAPI models are used by this session's orchestrator or profile routes."],
+	}, "a raw alias on both a remote and a local provider is ambiguous");
 });

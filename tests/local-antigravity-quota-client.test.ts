@@ -92,7 +92,7 @@ test("the display seam renders Gemini and Claude/GPT windows per account and rej
 	] });
 	const multiple = parseLocalAntigravityDisplay({ fetchedAt: now, partial: true, accounts: [{ gemini: { week } }, { claudeGpt: { week } }] });
 	assert.equal(multiple?.plan, "real · partial");
-	assert.deepEqual(multiple?.limits.map(limit => [limit.name, limit.windows.map(window => window.label)]), [["#1", ["Gemini week"]], ["#2", ["Claude/GPT week"]]]);
+	assert.deepEqual(multiple?.limits.map(limit => [limit.name, limit.windows.map(window => window.label)]), [["#1", ["week"]], ["#2", ["Claude/GPT week"]]], "a Gemini-only account drops the group name; Claude/GPT always keeps it");
 	for (const accounts of [
 		[], [{}], [{ gemini: {} }], [{ gemini: { week }, other: { week } }], [{ gemini: { week: { ...week, usedPercent: 101 } } }],
 		[{ gemini: { week: { ...week, label: "injected" } } }], [{ gemini: { week: { ...week, resetAt: "injected" } } }], Array(17).fill({ gemini: { week } }),
