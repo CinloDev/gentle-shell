@@ -21,32 +21,29 @@ function piUses(piModels: readonly string[], model: string): boolean {
 	return piModels.some(id => id === model || id.startsWith(`${model}-`));
 }
 
-/**
- * Which local credentials (and, for Antigravity, which quota groups) Pi actually routes to.
- * Pi reaches one credential through ids prefixed like the credential's own model ids
- * (`<prefix>/<model>`), so only those credentials and groups are shown. A credential whose
- * models cannot be read stays visible with every group: unknown never hides real data.
- * Returns undefined, meaning "show everything", when Pi has no local models.
- */
-export async function configuredCredentialFilter(files: readonly unknown[], key: string, transport: LocalCodexTransport | undefined, piModels: readonly string[]): Promise<LocalCredentialFilter | undefined> {
-	if (!piModels.length) return undefined;
+/** Only verified credential aliases and quota groups may appear for the active models. */
+export async function configuredCredentialFilter(files: readonly unknown[], key: string, transport: LocalCodexTransport | undefined, piModels: readonly string[]): Promise<{ filter: LocalCredentialFilter; partial: boolean }> {
+	const filter = new Map<string, { groups?: ReadonlySet<string> }>();
+	let partial = false;
+	if (!piModels.length) return { filter, partial };
 	const candidates: Array<{ auth_index: string; provider: string; name: unknown }> = [];
 	for (const file of files) {
 		const entry = record(file);
 		if (!entry || entry.disabled !== false || !PROVIDERS.has(String(entry.provider)) || !validId(entry.auth_index)) continue;
-		if (candidates.length >= MAX_LOOKUPS) break;
+		if (candidates.length >= MAX_LOOKUPS) { partial = true; break; }
 		candidates.push({ auth_index: entry.auth_index, provider: String(entry.provider), name: entry.name });
 	}
 	const looked = await Promise.all(candidates.map(candidate => localCredentialModels(key, candidate.name, transport).catch(() => undefined)));
-	const filter = new Map<string, { groups?: ReadonlySet<string> }>();
 	candidates.forEach((candidate, index) => {
 		const models = looked[index];
-		if (!models) { filter.set(candidate.auth_index, {}); return; }
+		if (!models) { partial = true; return; }
 		const used = models.filter(model => model.includes("/") && piUses(piModels, model));
 		if (!used.length) return;
 		if (candidate.provider !== "antigravity") { filter.set(candidate.auth_index, {}); return; }
-		const groups = new Set<string>(used.map(modelGroup).filter((group): group is AntigravityGroup => group !== undefined));
-		filter.set(candidate.auth_index, groups.size ? { groups } : {});
+		const families = used.map(modelGroup);
+		if (families.includes(undefined)) partial = true;
+		const groups = new Set<string>(families.filter((group): group is AntigravityGroup => group !== undefined));
+		if (groups.size) filter.set(candidate.auth_index, { groups });
 	});
-	return filter;
+	return { filter, partial };
 }

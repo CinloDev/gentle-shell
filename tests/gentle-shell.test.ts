@@ -996,6 +996,8 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });
 	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "off", gitHistory: "on", diff: "off", tree: "off", profile: "on" }));
 	writeProfilesStore(home, { team: { worker: { model: "openai-codex/gpt-5.5" } } }, "team");
+	const localBase = "http://127.0.0.1:8317/v1";
+	const localModel = { provider: "ecpa", id: "fixture/gpt-5.5", baseUrl: localBase };
 	const { pi, handlers, commands } = fakePi();
 	const now = Date.parse("2030-01-01T00:00:00Z");
 	let requests = 0, renders = 0;
@@ -1009,10 +1011,12 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 	installPreview(pi, {
 		now: () => now,
 		readKey: () => "fixture-management-key",
+		env: { GENTLE_PI_CONFIG_HOME: home },
 		transport: async (url, _options, body) => {
 			localRequests.push(url.pathname);
 			if (localMode === "unavailable") throw new Error("fixture-management-key: private relay detail");
-			const data = body === undefined ? { files: ["fixture-account-a", "fixture-account-b"].map(auth_index => ({ provider: "codex", account_type: "oauth", disabled: false, auth_index })) }
+			const data = url.pathname.endsWith("/models") ? { models: [{ id: localModel.id }] }
+				: body === undefined ? { files: ["fixture-account-a", "fixture-account-b"].map(auth_index => ({ provider: "codex", account_type: "oauth", disabled: false, auth_index, name: auth_index })) }
 				: JSON.parse(body).auth_index === "fixture-account-b" && localMode === "partial" ? { status_code: 502, body: "private relay body" }
 				: { status_code: 200, body: JSON.stringify({ rate_limit: {
 					primary_window: { limit_window_seconds: 18_000, used_percent: localMode === "partial" ? 99 : 82, reset_after_seconds: 3800 },
@@ -1084,24 +1088,26 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		const refresh = commands.get("local-quotas-refresh");
 		assert.ok(refresh);
 		assert.deepEqual([...commands], [...existingCommands, ["local-quotas-preview", preview], ["local-quotas-refresh", refresh]]);
+		Object.assign(ctx.model!, localModel);
+		const beforeFailure = profile();
 		await refresh.handler("", ctx);
 		const failed = "Local quota refresh failed: no usable reading. Previous readings, if any, were kept.";
 		assert.equal(ui.notices.at(-1), failed);
-		assert.equal(profile(), after, "an initial live failure never publishes a fixture or other reading");
-		const event = "gentle-pi:local-codex-quota/v1";
+		assert.equal(profile(), beforeFailure, "an initial live failure never publishes a fixture or other reading");
+		const event = "gentle-pi:local-provider-quotas/v1";
+		const scope = JSON.stringify([ctx.sessionManager.getSessionId(), localModel.id]);
 		const fiveHour = { usedPercent: 99, resetAt: null };
 		for (const accounts of [[{ fiveHour, label: "arbitrary label" }], [{ fiveHour: { ...fiveHour, usedPercent: 101 } }], [{ fiveHour: { ...fiveHour, resetAt: "injected reset label" } }], Array(9).fill({ fiveHour })]) {
-			pi.events.emit(event, { fetchedAt: now, partial: false, accounts });
-			assert.equal(profile(), after, "the display seam rejects malformed or oversized payloads");
+			pi.events.emit(event, { scope, codex: { fetchedAt: now, partial: false, accounts }, antigravity: null });
+			assert.equal(profile(), beforeFailure, "the display seam rejects malformed or oversized payloads");
 		}
-		(ctx.model as { provider: string }).provider = "ecpa";
 		const ecpaBefore = profile();
 		localMode = "partial";
 		const rendersAtRefresh = renders;
 		await refresh.handler("", ctx);
 		assert.ok(renders > rendersAtRefresh);
 		const partial = profile();
-		assert.match(partial, /ecpa · gpt-5\.5[\s\S]*QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*47%[\s\S]*Demo \(sample data\)[\s\S]*61%[\s\S]*Codex · partial · just now\s+% left[\s\S]*5h\s+[▰▱]+\s+1% 1h 3m[\s\S]*week\s+[▰▱]+\s+66%[\s\S]*ROUTING/);
+		assert.match(partial, /ecpa · fixture\/gpt-5\.5[\s\S]*QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*47%[\s\S]*Demo \(sample data\)[\s\S]*61%[\s\S]*Codex · partial · just now\s+% left[\s\S]*5h\s+[▰▱]+\s+1% 1h 3m[\s\S]*week\s+[▰▱]+\s+66%[\s\S]*ROUTING/);
 		assert.equal(ui.notices.at(-1), "Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account (partial: some readings were omitted).");
 		assert.doesNotMatch(partial, /fixture-account|fixture-management-key|private relay|\b18%/);
 		localMode = "healthy";
@@ -1113,17 +1119,14 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		localMode = "unavailable";
 		await refresh.handler("", ctx);
 		assert.equal(profile(), healthy, "a live failure keeps the last good display");
-		const antigravityEvent = "gentle-pi:local-antigravity-quota/v1";
-		pi.events.emit(antigravityEvent, { fetchedAt: now, partial: false, accounts: [{ gemini: { fiveHour, label: "x" } }] });
-		assert.equal(profile(), healthy, "the Antigravity display seam rejects malformed payloads");
-		pi.events.emit(antigravityEvent, { fetchedAt: now, partial: false, accounts: [{ gemini: { week: { usedPercent: 88, resetAt: null } }, claudeGpt: { fiveHour: { usedPercent: 13, resetAt: null } } }] });
-		const withAntigravity = profile();
-		assert.match(withAntigravity, /Codex · just now[\s\S]*Antigravity · just now\s+% left[\s\S]*Gemini week\s+[▰▱]+\s+12%[\s\S]*Claude\/GPT 5h\s+[▰▱]+\s+87%[\s\S]*ROUTING/);
-		assert.equal(withAntigravity.split("ROUTING")[1].trimEnd(), ecpaBefore.split("ROUTING")[1].trimEnd());
+		Object.assign(ctx.model!, { id: "different/gpt-5.5" });
+		assert.doesNotMatch(profile(), /Codex · just now/, "a model switch hides stale local readings without another refresh");
+		pi.events.emit(event, { scope, codex: { fetchedAt: now, partial: false, accounts: [{ fiveHour }] }, antigravity: null });
+		assert.doesNotMatch(profile(), /Codex · just now/, "a late event from the previous scope is ignored");
 		assert.deepEqual(ui.notices, [...noticesBefore, "Showing CPAMC sample data in PROFILE → QUOTAS. These are not account quotas.", failed,
 			"Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account (partial: some readings were omitted).", "Refreshed real local quotas in PROFILE → QUOTAS: Codex 2 accounts.", failed]);
-		assert.deepEqual(localRequests, ["/v8/management/credentials", "/v8/management/credentials", "/v8/management/requests/api-call", "/v8/management/requests/api-call",
-			"/v8/management/credentials", "/v8/management/requests/api-call", "/v8/management/requests/api-call", "/v8/management/credentials"]);
+		const scan = ["/v8/management/credentials", "/v8/management/credentials/models", "/v8/management/credentials/models", "/v8/management/requests/api-call", "/v8/management/requests/api-call"];
+		assert.deepEqual(localRequests, ["/v8/management/credentials", ...scan, ...scan, "/v8/management/credentials"]);
 		assert.deepEqual(liveUsage.read("openai-codex"), codex);
 		assert.deepEqual(liveUsage.read("cpamc"), cpamc);
 		assert.equal(liveUsage.read("ecpa").providers.some(provider => provider.snapshot !== undefined || provider.refreshable), false);

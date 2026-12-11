@@ -159,8 +159,10 @@ import { releaseSidebarHover, setSidebarHover, sidebarHeader, sidebarPart, sideb
 import { installSidebar, invalidateSidebar, narrowStatusOwner, SIDEBAR_BREAKPOINT, STATUS_OWNER } from "../lib/shell-sidebar-layout.ts";
 import { SidebarGitCards } from "../lib/git-cards.ts";
 import { buildProfileCards, LOCAL_QUOTA_PREVIEW_REQUEST, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
-import { LOCAL_CODEX_QUOTA_EVENT, parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
-import { LOCAL_ANTIGRAVITY_QUOTA_EVENT, parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
+import { parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
+import { parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
+import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, localQuotaScope } from "../lib/local-quota-scope.ts";
+import { observeSessionProfileBindings } from "../lib/session-profile-binding.ts";
 import { buildEngramCards, deriveEngramCloudSnapshot, engramCardsDigest, engramDashboardUrl, parseEngramEnrollment, parseEngramHealth, parseEngramObservationList, parseEngramStats, type EngramCardId, type EngramObservationSnapshot, type EngramCardsSnapshot } from "../lib/engram-cards.ts";
 import { ENGRAM_DEFAULT_PORT } from "../lib/gentle-shell-bundled.ts";
 import { discoverSidebarGitRoots, type SidebarGitRoots } from "../lib/sidebar-git-roots.ts";
@@ -2202,21 +2204,43 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		};
 		renderHost?.requestRender();
 	});
-	let localCodexQuota: ProfileCardsSnapshot["localCodexQuota"];
-	const unsubscribeLocalCodexQuota = pi.events.on(LOCAL_CODEX_QUOTA_EVENT, (payload: unknown) => {
-		let reading: ProviderUsage | undefined;
-		try { reading = parseLocalCodexDisplay(payload); } catch { return; }
-		if (!reading) return;
-		localCodexQuota = reading;
+	let localQuotas: { scope: string; localCodexQuota?: ProviderUsage; localAntigravityQuota?: ProviderUsage } | undefined;
+	let localRouteIds: string[] = [];
+	const readLocalRoutes = (ctx: ExtensionContext) => localQuotaRouteIds({
+		sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, configHome: gentlePiConfigHome(env), resolveWorktree: deps.resolveWorktree, env,
+	}, ctx.modelRegistry);
+	const localScopeFor = (ctx: ExtensionContext, routes: readonly string[]) =>
+		localQuotaScope(ctx.sessionManager.getSessionId(), localQuotaModelIds(routes, ctx.model));
+	const visibleLocalQuotas = (ctx: ExtensionContext) => localQuotas && localQuotas.scope === localScopeFor(ctx, localRouteIds) ? localQuotas : undefined;
+	const hideStaleLocalQuotas = (ctx: ExtensionContext) => {
+		if (!localQuotas || visibleLocalQuotas(ctx)) return;
+		localQuotas = undefined;
 		renderHost?.requestRender();
+	};
+	const refreshLocalRoutes = (ctx: ExtensionContext) => {
+		if (!localQuotas) return;
+		localRouteIds = readLocalRoutes(ctx);
+		hideStaleLocalQuotas(ctx);
+	};
+	pi.on("model_select", (_event, ctx) => hideStaleLocalQuotas(ctx));
+	const unsubscribeLocalQuotaBinding = observeSessionProfileBindings(sessionId => {
+		const ctx = currentContext;
+		if (ctx?.sessionManager.getSessionId() === sessionId) refreshLocalRoutes(ctx);
 	});
-	let localAntigravityQuota: ProfileCardsSnapshot["localAntigravityQuota"];
-	const unsubscribeLocalAntigravityQuota = pi.events.on(LOCAL_ANTIGRAVITY_QUOTA_EVENT, (payload: unknown) => {
-		let reading: ProviderUsage | undefined;
-		try { reading = parseLocalAntigravityDisplay(payload); } catch { return; }
-		if (!reading) return;
-		localAntigravityQuota = reading;
-		renderHost?.requestRender();
+	const unsubscribeLocalQuotas = pi.events.on(LOCAL_PROVIDER_QUOTAS_EVENT, (payload: unknown) => {
+		const ctx = currentContext;
+		if (!ctx || !payload || typeof payload !== "object") return;
+		try {
+			const { scope, codex, antigravity } = payload as { scope?: unknown; codex?: unknown; antigravity?: unknown };
+			const localCodexQuota = codex === null ? undefined : parseLocalCodexDisplay(codex);
+			const localAntigravityQuota = antigravity === null ? undefined : parseLocalAntigravityDisplay(antigravity);
+			if ((codex !== null && !localCodexQuota) || (antigravity !== null && !localAntigravityQuota)) return;
+			const routes = readLocalRoutes(ctx);
+			if (typeof scope !== "string" || scope !== localScopeFor(ctx, routes)) return;
+			localRouteIds = routes;
+			localQuotas = localCodexQuota || localAntigravityQuota ? { scope, localCodexQuota, localAntigravityQuota } : undefined;
+			renderHost?.requestRender();
+		} catch { /* Ignore malformed display messages. */ }
 	});
 	// The 5-minute rule is per provider: one provider's fetch cannot leave the
 	// next one waiting for an interval it never used.
@@ -2873,6 +2897,8 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		registry?.close();
 		void changes?.closeUntrackedCounts();
 		currentContext = ctx;
+		localQuotas = undefined;
+		localRouteIds = [];
 		changes = undefined;
 		registry = new SessionWorktreeRegistry(pi, ctx.sessionManager, ctx.cwd, worktreeOrNone);
 		registry.start();
@@ -2887,6 +2913,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 			let profileRoutesKey = profileReader.routes().map(entry => `${entry.role}:${entry.model}:${entry.effort ?? ""}`).join(";");
 			profilePoll = setInterval(() => {
 				if (currentContext !== ctx || ctx.sessionManager.getSessionId() !== sessionId) return;
+				refreshLocalRoutes(ctx);
 				if (!profileReader.refresh()) {
 					// The scope is resolved per refresh from the routing snapshot; a
 					// routing-only change (same profile name) still names new providers.
@@ -3493,8 +3520,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				routing: profileReader.routes(),
 				quotas: usage.all(),
 				previewQuota,
-				localCodexQuota,
-				localAntigravityQuota,
+				...visibleLocalQuotas(ctx),
 				now: deps.now(),
 			});
 			// Store recordings are replaced normalized objects, including when timestamps
@@ -3509,7 +3535,8 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 					if (id === undefined) { id = ++profileUsageId; profileUsageIds.set(reading, id); }
 					return [id, profileQuotaTimeKey(reading, now)];
 				};
-				return [usage.all().map(readingKey), previewQuota !== undefined, localCodexQuota && readingKey(localCodexQuota), localAntigravityQuota && readingKey(localAntigravityQuota)];
+				const local = visibleLocalQuotas(ctx);
+				return [usage.all().map(readingKey), previewQuota !== undefined, local?.localCodexQuota && readingKey(local.localCodexQuota), local?.localAntigravityQuota && readingKey(local.localAntigravityQuota)];
 			};
 			const profileCollapsed = new Set<ProfileCardId>();
 			let profileHover: ProfileCardId | undefined;
@@ -4137,8 +4164,8 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		unsubscribeReview();
 		unsubscribeJobs();
 		unsubscribeQuotaPreview();
-		unsubscribeLocalCodexQuota();
-		unsubscribeLocalAntigravityQuota();
+		unsubscribeLocalQuotas();
+		unsubscribeLocalQuotaBinding();
 		runningJobs = undefined;
 		stopProfilePoll();
 		oddPhaseRegistry.clear(ctx.sessionManager.getSessionId());
