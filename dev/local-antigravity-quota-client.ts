@@ -1,9 +1,9 @@
 import type { LocalCodexAccount, LocalCodexWindow } from "../lib/local-codex-quota-display.ts";
-import { isLocalCodexEpochMs } from "../lib/local-codex-quota-display.ts";
+import { isLocalCodexEpochMs, localAccountName } from "../lib/local-codex-quota-display.ts";
 import {
 	MAX_LOCAL_ANTIGRAVITY_ACCOUNTS, type AntigravityGroup, type LocalAntigravityAccount, type LocalAntigravityQuotaReading,
 } from "../lib/local-antigravity-quota-display.ts";
-import { localApiCall, validId, type LocalCodexTransport } from "./local-codex-quota-client.ts";
+import { localApiCall, validId, type LocalCodexTransport, type LocalCredentialFilter } from "./local-codex-quota-client.ts";
 
 // Fixed upstream, headers and body shape, as EasyCLIProxyAPI's own quota page sends them.
 const ANTIGRAVITY_QUOTA_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
@@ -43,7 +43,7 @@ function resetAt(raw: unknown): number | null {
 	return isLocalCodexEpochMs(parsed) ? parsed : null;
 }
 
-function accountFromRelay(wrapper: Record<string, unknown> | undefined): { account: LocalAntigravityAccount; partial: boolean } | undefined {
+function accountFromRelay(wrapper: Record<string, unknown> | undefined, groupsShown?: ReadonlySet<string>): { account: LocalAntigravityAccount; partial: boolean } | undefined {
 	if (wrapper?.status_code !== 200 || typeof wrapper.body !== "string") return undefined;
 	let groups: unknown;
 	try { groups = record(JSON.parse(wrapper.body))?.groups; } catch { return undefined; }
@@ -53,7 +53,8 @@ function accountFromRelay(wrapper: Record<string, unknown> | undefined): { accou
 	for (const rawGroup of groups) {
 		const group = record(rawGroup);
 		const name = typeof group?.displayName === "string" ? GROUP_NAMES[group.displayName.trim().toLowerCase()] : undefined;
-		if (!group || !name || !Array.isArray(group.buckets) || account[name]) continue;
+		// Groups without a configured model are dropped quietly: hiding them is the user's choice, not a failed reading.
+		if (!group || !name || !Array.isArray(group.buckets) || account[name] || (groupsShown && !groupsShown.has(name))) continue;
 		const windows: LocalCodexAccount = {};
 		const seen = new Set<string>();
 		for (const rawBucket of group.buckets) {
@@ -71,8 +72,8 @@ function accountFromRelay(wrapper: Record<string, unknown> | undefined): { accou
 	return account.gemini || account.claudeGpt ? { account, partial } : undefined;
 }
 
-export async function readLocalAntigravityQuota(files: readonly unknown[], key: string, transport?: LocalCodexTransport, now = Date.now): Promise<ReadResult> {
-	const targets: Array<{ auth_index: string; project: string }> = [];
+export async function readLocalAntigravityQuota(files: readonly unknown[], key: string, transport?: LocalCodexTransport, now = Date.now, filter?: LocalCredentialFilter): Promise<ReadResult> {
+	const targets: Array<{ auth_index: string; project: string; name?: string }> = [];
 	const seen = new Set<string>();
 	let partial = false;
 	for (const file of files) {
@@ -82,16 +83,19 @@ export async function readLocalAntigravityQuota(files: readonly unknown[], key: 
 		if ((provider ?? type) !== "antigravity" || (type !== undefined && type !== "antigravity")) continue;
 		const project = projectFor(entry);
 		if (!validId(auth_index) || !project) { partial = true; continue; }
-		if (seen.has(auth_index)) continue;
+		if (seen.has(auth_index) || (filter && !filter.has(auth_index))) continue;
 		if (targets.length >= MAX_LOCAL_ANTIGRAVITY_ACCOUNTS) { partial = true; break; }
 		seen.add(auth_index);
-		targets.push({ auth_index, project });
+		targets.push({ auth_index, project, name: localAccountName(entry) });
 	}
 	if (!targets.length) return { status: "unavailable" };
 	// Independent accounts are read concurrently; each request has its own timeout and size cap.
-	const results = await Promise.all(targets.map(({ auth_index, project }) => localApiCall(key, transport, JSON.stringify({
+	const results = await Promise.all(targets.map(({ auth_index, project, name }) => localApiCall(key, transport, JSON.stringify({
 		auth_index, method: "POST", url: ANTIGRAVITY_QUOTA_URL, header: ANTIGRAVITY_HEADERS, data: JSON.stringify({ project }),
-	})).then(accountFromRelay, () => undefined)));
+	})).then(wrapper => {
+		const result = accountFromRelay(wrapper, filter?.get(auth_index)?.groups);
+		return result && name ? { ...result, account: { name, ...result.account } } : result;
+	}, () => undefined)));
 	const accounts: LocalAntigravityAccount[] = [];
 	for (const result of results) {
 		if (result) accounts.push(result.account);

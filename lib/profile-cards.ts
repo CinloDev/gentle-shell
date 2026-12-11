@@ -1,7 +1,7 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatCost } from "./shell-bar.ts";
 import { PANEL_ROW_INDENT, renderPanelHeader, renderPanelRow, sectionGap } from "./shell-panel.ts";
-import { paintGauge, type GaugePaint } from "./shell-gauge.ts";
+import { paintGauge, type GaugePaint, type GaugeTone } from "./shell-gauge.ts";
 import { groupUsageLimits, updatedAgo, type ProviderUsage } from "./shell-usage.ts";
 import type { Density } from "./visual-customization-policy.ts";
 
@@ -47,6 +47,55 @@ function compactReset(resetAt: number | null, now: number): string {
 	if (seconds < 3_600) return `${Math.max(1, Math.round(seconds / 60))}m`;
 	if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h ${Math.floor((seconds % 3_600) / 60)}m`;
 	return `${Math.floor(seconds / 86_400)}d ${Math.floor((seconds % 86_400) / 3_600)}h`;
+}
+
+// Local account readings show what is LEFT, so a full bar means plenty of quota:
+// the tone warns as the remainder runs out, the reverse of the used-share gauges.
+const LOCAL_LEFT_WARNING = 20;
+const LOCAL_LEFT_ERROR = 5;
+const LOCAL_WINDOW_INDENT = PANEL_ROW_INDENT + 2;
+
+function leftTone(left: number): GaugeTone {
+	return left <= LOCAL_LEFT_ERROR ? "error" : left <= LOCAL_LEFT_WARNING ? "warning" : "accent";
+}
+
+/**
+ * Local account quotas: a provider header ("Antigravity · partial · just now", "% left" on the right),
+ * then each account's name with its windows indented below. Columns are laid out from the right edge:
+ * reset time, percent left, then the bar; the window label takes the remaining room on the left.
+ */
+function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTheme, width: number, gauge?: GaugePaint): string[] {
+	const out: string[] = [];
+	const room = Math.max(0, width - PANEL_ROW_INDENT);
+	const plan = usage.plan?.replace(/^real(?: · )?/, "");
+	const header = [usage.provider.replace(/^Local /, ""), plan, updatedAgo(usage.fetchedAt, now).replace(/^updated /, "")].filter(Boolean).join(" · ");
+	const legend = "% left";
+	out.push(renderPanelRow(width, theme.fg("text", truncateToWidth(header, Math.max(1, room - legend.length - 1), "…")), theme.fg("muted", legend)));
+	const windows = usage.limits.flatMap(limit => limit.windows.filter(window => Number.isFinite(window.usedPercent)));
+	const windowRoom = Math.max(0, width - LOCAL_WINDOW_INDENT);
+	const resetWidth = Math.max(0, ...windows.map(window => visibleWidth(compactReset(window.resetAt, now))));
+	const desiredName = Math.max(1, ...windows.map(window => visibleWidth(window.label)));
+	let resetColumn = resetWidth ? resetWidth + 1 : 0;
+	const fixed = () => 6 + resetColumn; // label/bar gap, bar/percent gap, 4-column percent, then the reset column
+	let cells = Math.min(16, windowRoom - fixed() - desiredName);
+	if (cells < 4 && resetColumn) { resetColumn = 0; cells = Math.min(16, windowRoom - fixed() - desiredName); }
+	cells = Math.max(2, cells);
+	const nameWidth = Math.max(1, windowRoom - fixed() - cells);
+	for (const limit of usage.limits) {
+		const shown = limit.windows.filter(window => Number.isFinite(window.usedPercent));
+		if (!shown.length) continue;
+		if (limit.name) out.push(renderPanelRow(width, theme.fg("text", truncateToWidth(limit.name, room, "…"))));
+		for (const window of shown) {
+			const left = Math.max(0, Math.min(100, 100 - window.usedPercent));
+			const tone = leftTone(left);
+			const label = truncateToWidth(window.label, nameWidth, "…");
+			const name = label + " ".repeat(Math.max(0, nameWidth - visibleWidth(label)));
+			const percent = ` ${`${Math.round(left)}%`.padStart(4)}`;
+			const reset = resetColumn ? theme.fg("muted", ` ${compactReset(window.resetAt, now).padStart(resetWidth)}`) : "";
+			out.push(renderPanelRow(width, `${theme.fg("muted", name)} ${paintGauge(left, theme, cells, gauge, tone)}${theme.fg(tone === "accent" ? "text" : tone, percent)}${reset}`, "", LOCAL_WINDOW_INDENT));
+		}
+	}
+	return out;
 }
 
 /** Time-dependent PROFILE labels, before routing, width or collapse hides any rows. */
@@ -162,13 +211,8 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 		quotaBody.push(renderPanelRow(width, theme.fg("muted", snapshot.quotas?.length ? "No cached quotas match this profile's routing" : "Run /gentle:usage to fetch")));
 	}
 	if (snapshot.previewQuota) appendQuota(snapshot.previewQuota, snapshot.now ?? 0);
-	if (snapshot.localCodexQuota) {
-		const now = snapshot.now ?? snapshot.localCodexQuota.fetchedAt;
-		appendQuota(snapshot.localCodexQuota, now, updatedAgo(snapshot.localCodexQuota.fetchedAt, now));
-	}
-	if (snapshot.localAntigravityQuota) {
-		const now = snapshot.now ?? snapshot.localAntigravityQuota.fetchedAt;
-		appendQuota(snapshot.localAntigravityQuota, now, updatedAgo(snapshot.localAntigravityQuota.fetchedAt, now));
+	for (const local of [snapshot.localCodexQuota, snapshot.localAntigravityQuota]) {
+		if (local) quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge));
 	}
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {

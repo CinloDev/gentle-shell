@@ -2,12 +2,13 @@ import { request, type RequestOptions } from "node:http";
 import { addAbortSignal, type Readable } from "node:stream";
 import {
 	CODEX_FIVE_HOUR_SECONDS, CODEX_WEEK_SECONDS, MAX_LOCAL_CODEX_ACCOUNTS,
-	isLocalCodexEpochMs, isLocalCodexPercent, type LocalCodexAccount, type LocalCodexQuotaReading,
+	isLocalCodexEpochMs, isLocalCodexPercent, localAccountName, type LocalCodexAccount, type LocalCodexQuotaReading,
 } from "../lib/local-codex-quota-display.ts";
 import { CODEX_USAGE_URL } from "../lib/shell-usage.ts";
 
 const CREDENTIALS = "/v8/management/credentials";
 const API_CALL = "/v8/management/requests/api-call";
+const CREDENTIAL_MODELS = "/v8/management/credentials/models";
 const LOCAL_ORIGIN = "http://127.0.0.1:8317";
 const REQUEST_TIMEOUT_MS = 3_000;
 const MAX_LIST_BYTES = 512 * 1024;
@@ -18,6 +19,8 @@ type LocalResponse = Readable & { statusCode?: number };
 export type LocalCodexTransport = (url: URL, options: RequestOptions, body?: string) => Promise<LocalResponse>;
 type RefreshResult = { status: "key-required" } | { status: "unavailable" } | { status: "success"; reading: LocalCodexQuotaReading };
 type ReadResult = Exclude<RefreshResult, { status: "key-required" }>;
+/** Credentials to read, keyed by auth_index; absent means every eligible credential. */
+export type LocalCredentialFilter = ReadonlyMap<string, { groups?: ReadonlySet<string> }>;
 
 // Unlike fetch with a process-wide dispatcher, this goes directly to loopback.
 // A fresh, non-shared agent does not use a global proxy, and node:http never follows redirects.
@@ -35,13 +38,15 @@ export function validId(value: unknown): value is string {
 	return typeof value === "string" && value.length > 0 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
 }
 
-async function managementJson(path: typeof CREDENTIALS | typeof API_CALL, key: string, transport: LocalCodexTransport, body?: string): Promise<Record<string, unknown> | undefined> {
+// Every path is one of the fixed management routes above; only the credential
+// name query is caller data, and it is percent-encoded.
+async function managementJson(path: string, key: string, transport: LocalCodexTransport, body?: string): Promise<Record<string, unknown> | undefined> {
 	const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const headers: Record<string, string> = { authorization: `Bearer ${key}`, accept: "application/json" };
 	if (body !== undefined) headers["content-type"] = "application/json";
-	const limit = path === CREDENTIALS ? MAX_LIST_BYTES : MAX_ACCOUNT_BYTES;
+	const limit = path === API_CALL ? MAX_ACCOUNT_BYTES : MAX_LIST_BYTES;
 	try {
-		const response = await transport(new URL(path, LOCAL_ORIGIN), { method: path === CREDENTIALS ? "GET" : "POST", headers, signal, agent: false }, body);
+		const response = await transport(new URL(path, LOCAL_ORIGIN), { method: body === undefined ? "GET" : "POST", headers, signal, agent: false }, body);
 		if (response.statusCode !== 200) {
 			response.destroy();
 			return undefined;
@@ -102,6 +107,14 @@ export async function listLocalCredentials(key: string, transport = directHttp):
 	return Array.isArray(list?.files) ? list.files : undefined;
 }
 
+/** Model ids one credential serves (`<prefix>/<model>` when it has a prefix); undefined when unknown. */
+export async function localCredentialModels(key: string, name: unknown, transport = directHttp): Promise<string[] | undefined> {
+	if (typeof name !== "string" || !name || name.length > 256 || /[\x00-\x1f\x7f]/.test(name)) return undefined;
+	const models = (await managementJson(`${CREDENTIAL_MODELS}?name=${encodeURIComponent(name)}`, key, transport))?.models;
+	if (!Array.isArray(models)) return undefined;
+	return models.map(model => record(model)?.id).filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 256);
+}
+
 /** The fixed core relay; callers choose only a fixed upstream URL per provider. */
 export function localApiCall(key: string, transport: LocalCodexTransport = directHttp, body: string): Promise<Record<string, unknown> | undefined> {
 	return managementJson(API_CALL, key, transport, body);
@@ -114,8 +127,8 @@ export async function fetchLocalCodexQuota(key: string | undefined, transport = 
 	return readLocalCodexQuota(files, key, transport, now);
 }
 
-export async function readLocalCodexQuota(files: readonly unknown[], key: string, transport = directHttp, now = Date.now): Promise<ReadResult> {
-	const accounts: LocalCodexAccount[] = [];
+export async function readLocalCodexQuota(files: readonly unknown[], key: string, transport = directHttp, now = Date.now, filter?: LocalCredentialFilter): Promise<ReadResult> {
+	const accounts: LocalCodexQuotaReading["accounts"] = [];
 	const attempted = new Set<string>();
 	let partial = false;
 	for (const file of files) {
@@ -127,7 +140,7 @@ export async function readLocalCodexQuota(files: readonly unknown[], key: string
 		// Some listing records omit account_type but expose Codex OAuth identity metadata.
 		if (account_type !== "oauth" && !(account_type === undefined && validId(accountId))) continue;
 		if (!validId(auth_index)) { partial = true; continue; }
-		if (attempted.has(auth_index)) continue;
+		if (attempted.has(auth_index) || (filter && !filter.has(auth_index))) continue;
 		if (attempted.size >= MAX_LOCAL_CODEX_ACCOUNTS) { partial = true; break; }
 		attempted.add(auth_index);
 		const header: Record<string, string> = { Authorization: "Bearer $TOKEN$", "User-Agent": "gentle-shell-local-quota" };
@@ -135,7 +148,8 @@ export async function readLocalCodexQuota(files: readonly unknown[], key: string
 		const body = JSON.stringify({ auth_index, method: "GET", url: CODEX_USAGE_URL, header });
 		const wrapper = await managementJson(API_CALL, key, transport, body);
 		const result = readingFromRelay(wrapper, now());
-		if (result) accounts.push(result.account);
+		const name = localAccountName(entry);
+		if (result) accounts.push(name ? { name, ...result.account } : result.account);
 		if (!result || result.partial) partial = true;
 	}
 	const fetchedAt = now();
