@@ -10,7 +10,7 @@ export type LocalCodexWindow = { usedPercent: number; resetAt: number | null };
 export type LocalCodexAccount = { fiveHour?: LocalCodexWindow; week?: LocalCodexWindow };
 export type LocalCodexQuotaReading = { fetchedAt: number; partial: boolean; accounts: LocalCodexAccount[] };
 
-function onlyFields(value: unknown, fields: readonly string[]): Record<string, unknown> | undefined {
+export function onlyFields(value: unknown, fields: readonly string[]): Record<string, unknown> | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).every(key => fields.includes(key))) return undefined;
 	return value as Record<string, unknown>;
 }

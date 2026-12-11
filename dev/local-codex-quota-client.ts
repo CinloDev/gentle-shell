@@ -17,6 +17,7 @@ type LocalResponse = Readable & { statusCode?: number };
 // Test seam for the two fixed loopback requests, not a user-configurable relay.
 export type LocalCodexTransport = (url: URL, options: RequestOptions, body?: string) => Promise<LocalResponse>;
 type RefreshResult = { status: "key-required" } | { status: "unavailable" } | { status: "success"; reading: LocalCodexQuotaReading };
+type ReadResult = Exclude<RefreshResult, { status: "key-required" }>;
 
 // Unlike fetch with a process-wide dispatcher, this goes directly to loopback.
 // A fresh, non-shared agent does not use a global proxy, and node:http never follows redirects.
@@ -30,7 +31,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function validId(value: unknown): value is string {
+export function validId(value: unknown): value is string {
 	return typeof value === "string" && value.length > 0 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
 }
 
@@ -91,14 +92,33 @@ function readingFromRelay(wrapper: Record<string, unknown> | undefined, now: num
 	}
 }
 
-export async function fetchLocalCodexQuota(key: string | undefined, transport = directHttp, now = Date.now): Promise<RefreshResult> {
-	if (!key || key.length > 4096 || /[^!-~]/.test(key)) return { status: "key-required" };
+export function isUsableManagementKey(key: string | undefined): key is string {
+	return !!key && key.length <= 4096 && !/[^!-~]/.test(key);
+}
+
+/** The one fixed credential listing shared by every local provider reader. */
+export async function listLocalCredentials(key: string, transport = directHttp): Promise<unknown[] | undefined> {
 	const list = await managementJson(CREDENTIALS, key, transport);
-	if (!Array.isArray(list?.files)) return { status: "unavailable" };
+	return Array.isArray(list?.files) ? list.files : undefined;
+}
+
+/** The fixed core relay; callers choose only a fixed upstream URL per provider. */
+export function localApiCall(key: string, transport: LocalCodexTransport = directHttp, body: string): Promise<Record<string, unknown> | undefined> {
+	return managementJson(API_CALL, key, transport, body);
+}
+
+export async function fetchLocalCodexQuota(key: string | undefined, transport = directHttp, now = Date.now): Promise<RefreshResult> {
+	if (!isUsableManagementKey(key)) return { status: "key-required" };
+	const files = await listLocalCredentials(key, transport);
+	if (!files) return { status: "unavailable" };
+	return readLocalCodexQuota(files, key, transport, now);
+}
+
+export async function readLocalCodexQuota(files: readonly unknown[], key: string, transport = directHttp, now = Date.now): Promise<ReadResult> {
 	const accounts: LocalCodexAccount[] = [];
 	const attempted = new Set<string>();
 	let partial = false;
-	for (const file of list.files) {
+	for (const file of files) {
 		const entry = record(file);
 		if (!entry || entry.disabled !== false) continue;
 		const { provider, type, auth_index, account_type } = entry;

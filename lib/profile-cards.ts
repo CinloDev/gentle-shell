@@ -27,6 +27,7 @@ export type ProfileCardsSnapshot = {
 	previewQuota?: Pick<ProviderUsage, "provider" | "plan" | "limits">;
 	/** Anonymous real local Codex reading; never routed or placed in the live usage store. */
 	localCodexQuota?: ProviderUsage;
+	localAntigravityQuota?: ProviderUsage;
 	/** Host clock for the shared reset-label policy; no clock or polling here. */
 	now?: number;
 	/** Already-resolved host gauge styling; painting never reads theme files. */
@@ -164,6 +165,10 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	if (snapshot.localCodexQuota) {
 		const now = snapshot.now ?? snapshot.localCodexQuota.fetchedAt;
 		appendQuota(snapshot.localCodexQuota, now, updatedAgo(snapshot.localCodexQuota.fetchedAt, now));
+	}
+	if (snapshot.localAntigravityQuota) {
+		const now = snapshot.now ?? snapshot.localAntigravityQuota.fetchedAt;
+		appendQuota(snapshot.localAntigravityQuota, now, updatedAgo(snapshot.localAntigravityQuota.fetchedAt, now));
 	}
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {

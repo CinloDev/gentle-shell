@@ -160,6 +160,7 @@ import { installSidebar, invalidateSidebar, narrowStatusOwner, SIDEBAR_BREAKPOIN
 import { SidebarGitCards } from "../lib/git-cards.ts";
 import { buildProfileCards, LOCAL_QUOTA_PREVIEW_REQUEST, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
 import { LOCAL_CODEX_QUOTA_EVENT, parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
+import { LOCAL_ANTIGRAVITY_QUOTA_EVENT, parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
 import { buildEngramCards, deriveEngramCloudSnapshot, engramCardsDigest, engramDashboardUrl, parseEngramEnrollment, parseEngramHealth, parseEngramObservationList, parseEngramStats, type EngramCardId, type EngramObservationSnapshot, type EngramCardsSnapshot } from "../lib/engram-cards.ts";
 import { ENGRAM_DEFAULT_PORT } from "../lib/gentle-shell-bundled.ts";
 import { discoverSidebarGitRoots, type SidebarGitRoots } from "../lib/sidebar-git-roots.ts";
@@ -2209,6 +2210,14 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		localCodexQuota = reading;
 		renderHost?.requestRender();
 	});
+	let localAntigravityQuota: ProfileCardsSnapshot["localAntigravityQuota"];
+	const unsubscribeLocalAntigravityQuota = pi.events.on(LOCAL_ANTIGRAVITY_QUOTA_EVENT, (payload: unknown) => {
+		let reading: ProviderUsage | undefined;
+		try { reading = parseLocalAntigravityDisplay(payload); } catch { return; }
+		if (!reading) return;
+		localAntigravityQuota = reading;
+		renderHost?.requestRender();
+	});
 	// The 5-minute rule is per provider: one provider's fetch cannot leave the
 	// next one waiting for an interval it never used.
 	const usageFetchedAt = new Map<string, number>();
@@ -3485,6 +3494,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				quotas: usage.all(),
 				previewQuota,
 				localCodexQuota,
+				localAntigravityQuota,
 				now: deps.now(),
 			});
 			// Store recordings are replaced normalized objects, including when timestamps
@@ -3499,7 +3509,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 					if (id === undefined) { id = ++profileUsageId; profileUsageIds.set(reading, id); }
 					return [id, profileQuotaTimeKey(reading, now)];
 				};
-				return [usage.all().map(readingKey), previewQuota !== undefined, localCodexQuota && readingKey(localCodexQuota)];
+				return [usage.all().map(readingKey), previewQuota !== undefined, localCodexQuota && readingKey(localCodexQuota), localAntigravityQuota && readingKey(localAntigravityQuota)];
 			};
 			const profileCollapsed = new Set<ProfileCardId>();
 			let profileHover: ProfileCardId | undefined;
@@ -4128,6 +4138,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		unsubscribeJobs();
 		unsubscribeQuotaPreview();
 		unsubscribeLocalCodexQuota();
+		unsubscribeLocalAntigravityQuota();
 		runningJobs = undefined;
 		stopProfilePoll();
 		oddPhaseRegistry.clear(ctx.sessionManager.getSessionId());

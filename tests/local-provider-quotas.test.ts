@@ -62,7 +62,7 @@ test("refresh is explicit, uses only the launch key, and does not accept command
 	assert.deepEqual(notices, [["Usage: /local-quotas-refresh (no arguments).", "warning"]]);
 	assert.equal(keyReads, 0);
 	await command.handler("", ctx);
-	assert.deepEqual(notices[1], ["Local Codex quota refresh failed: launch Pi with a valid CLIPROXYAPI_MANAGEMENT_KEY.", "warning"]);
+	assert.deepEqual(notices[1], ["Local quota refresh failed: no management key. Set CLIPROXYAPI_MANAGEMENT_KEY or configure a management key in EasyCLIProxyAPI.", "warning"]);
 	assert.deepEqual(requests, []);
 	assert.deepEqual(events.slice(1), []);
 	key = "fixture-key";
@@ -73,7 +73,66 @@ test("refresh is explicit, uses only the launch key, and does not accept command
 		["/v8/management/requests/api-call", { authorization: "Bearer fixture-key", accept: "application/json", "content-type": "application/json" }],
 	]);
 	assert.deepEqual(events.slice(1), [["gentle-pi:local-codex-quota/v1", { fetchedAt: now, partial: false, accounts: [{ fiveHour: { usedPercent: 67, resetAt: null } }] }]]);
-	assert.deepEqual(notices[2], ["Refreshed real local Codex quotas in PROFILE → QUOTAS.", "info"]);
+	assert.deepEqual(notices[2], ["Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account.", "info"]);
+});
+
+test("one refresh lists credentials once and publishes Codex and Antigravity readings separately", async () => {
+	const requests: string[] = [];
+	const { commands, events } = await installPreview({ readKey: () => "fixture-key", transport: async (url, options, body) => {
+		requests.push(options.method === "GET" ? "list" : JSON.parse(body!).auth_index);
+		const relay = body && JSON.parse(body);
+		const data = options.method === "GET"
+			? { files: [
+				{ provider: "codex", auth_index: "fixture-codex", account_type: "oauth", disabled: false },
+				...["fixture-ag-1", "fixture-ag-2"].map(auth_index => ({ provider: "antigravity", type: "antigravity", account_type: "oauth", disabled: false, auth_index, project_id: "fixture-project" })),
+			] }
+			: relay.auth_index === "fixture-codex"
+				? { status_code: 200, body: JSON.stringify({ rate_limit: { secondary_window: { limit_window_seconds: 604_800, used_percent: 12 } } }) }
+				: relay.auth_index === "fixture-ag-2"
+					? { status_code: 403, body: "{}" }
+					: { status_code: 200, body: JSON.stringify({ groups: [{ displayName: "Gemini Models", buckets: [{ window: "weekly", remainingFraction: 0.4 }] }] }) };
+		return Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { statusCode: 200 });
+	} });
+	const notices: string[][] = [];
+	const ctx = { hasUI: true, ui: { notify: (...args: string[]) => notices.push(args) } } as unknown as Parameters<Command["handler"]>[1];
+	await commands.get("local-quotas-refresh")!.handler("", ctx);
+	assert.deepEqual(requests, ["list", "fixture-codex", "fixture-ag-1", "fixture-ag-2"]);
+	assert.deepEqual(events.slice(1), [
+		["gentle-pi:local-codex-quota/v1", { fetchedAt: now, partial: false, accounts: [{ week: { usedPercent: 12, resetAt: null } }] }],
+		["gentle-pi:local-antigravity-quota/v1", { fetchedAt: now, partial: true, accounts: [{ gemini: { week: { usedPercent: 60, resetAt: null } } }] }],
+	]);
+	assert.deepEqual(notices, [["Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account, Antigravity 1 account (partial: some readings were omitted).", "info"]]);
+});
+
+test("without an injected reader, refresh prefers the environment key and falls back to EasyCLIProxyAPI's config", async () => {
+	const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const home = mkdtempSync(join(tmpdir(), "ecpa-home-"));
+	const saved = { HOME: process.env.HOME, KEY: process.env.CLIPROXYAPI_MANAGEMENT_KEY };
+	const sent: unknown[] = [];
+	try {
+		mkdirSync(join(home, ".config", "ecpa-web"), { recursive: true });
+		writeFileSync(join(home, ".config", "ecpa-web", "config.toml"), 'management-secret-key = "webui-fixture-file"\n');
+		process.env.HOME = home;
+		const { commands } = await installPreview({ transport: async (_url, options) => {
+			sent.push((options.headers as Record<string, string>).authorization);
+			return Object.assign(Readable.from([Buffer.from("{}")]), { statusCode: 401 });
+		} });
+		const notices: string[][] = [];
+		const ctx = { hasUI: true, ui: { notify: (...args: string[]) => notices.push(args) } } as unknown as Parameters<Command["handler"]>[1];
+		const command = commands.get("local-quotas-refresh")!;
+		delete process.env.CLIPROXYAPI_MANAGEMENT_KEY;
+		await command.handler("", ctx);
+		process.env.CLIPROXYAPI_MANAGEMENT_KEY = "fixture-env";
+		await command.handler("", ctx);
+		assert.deepEqual(sent, ["Bearer webui-fixture-file", "Bearer fixture-env"]);
+		assert.ok(notices.every(([message]) => !message.includes("fixture-file") && !message.includes("fixture-env")), "the key never reaches a notice");
+	} finally {
+		if (saved.HOME === undefined) delete process.env.HOME; else process.env.HOME = saved.HOME;
+		if (saved.KEY === undefined) delete process.env.CLIPROXYAPI_MANAGEMENT_KEY; else process.env.CLIPROXYAPI_MANAGEMENT_KEY = saved.KEY;
+		rmSync(home, { recursive: true, force: true });
+	}
 });
 
 test("the local entry point keeps OpenCode Go on its documented endpoint and injected transport", async () => {
