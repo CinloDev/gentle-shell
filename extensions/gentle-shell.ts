@@ -158,7 +158,7 @@ import { UsageView } from "../lib/shell-usage-view.ts";
 import { releaseSidebarHover, setSidebarHover, sidebarHeader, sidebarPart, sidebarState, sidebarStatusBar, VISUAL_SETTINGS_CHANGED, type SidebarRail } from "../lib/shell-sidebar.ts";
 import { installSidebar, invalidateSidebar, narrowStatusOwner, SIDEBAR_BREAKPOINT, STATUS_OWNER } from "../lib/shell-sidebar-layout.ts";
 import { SidebarGitCards } from "../lib/git-cards.ts";
-import { buildProfileCards, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
+import { buildProfileCards, LOCAL_QUOTA_PREVIEW_REQUEST, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
 import { buildEngramCards, deriveEngramCloudSnapshot, engramCardsDigest, engramDashboardUrl, parseEngramEnrollment, parseEngramHealth, parseEngramObservationList, parseEngramStats, type EngramCardId, type EngramObservationSnapshot, type EngramCardsSnapshot } from "../lib/engram-cards.ts";
 import { ENGRAM_DEFAULT_PORT } from "../lib/gentle-shell-bundled.ts";
 import { discoverSidebarGitRoots, type SidebarGitRoots } from "../lib/sidebar-git-roots.ts";
@@ -2186,6 +2186,20 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 	// USAGE_SOURCE_EVENT subscription below.
 	const usageSources = new UsageSourceRegistry();
 	let renderHost: ShellRenderHost | undefined;
+	// Local preview has no entry in the live usage store, source registry or routing policy.
+	let previewQuota: ProfileCardsSnapshot["previewQuota"];
+	const unsubscribeQuotaPreview = pi.events.on(LOCAL_QUOTA_PREVIEW_REQUEST, (payload: unknown) => {
+		if (payload !== null || previewQuota) return;
+		previewQuota = {
+			provider: "cpamc",
+			plan: "Demo (sample data)",
+			limits: [{ name: "Sample", limitReached: false, windows: [
+				{ label: "5h", usedPercent: 28, windowSeconds: 18_000, resetAt: null },
+				{ label: "week", usedPercent: 61, windowSeconds: 604_800, resetAt: null },
+			] }],
+		};
+		renderHost?.requestRender();
+	});
 	// The 5-minute rule is per provider: one provider's fetch cannot leave the
 	// next one waiting for an interval it never used.
 	const usageFetchedAt = new Map<string, number>();
@@ -3460,6 +3474,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				model: ctx.model ? { id: ctx.model.id, provider: ctx.model.provider ?? "", effort: footerModel().effort, contextPercent: footerModel().contextPercent ?? undefined, costTotal: footerModel().costTotal } : undefined,
 				routing: profileReader.routes(),
 				quotas: usage.all(),
+				previewQuota,
 				now: deps.now(),
 			});
 			// Store recordings are replaced normalized objects, including when timestamps
@@ -3469,11 +3484,12 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 			let profileUsageId = 0;
 			const profileUsageKey = () => {
 				const now = deps.now();
-				return usage.all().map(reading => {
+				const live = usage.all().map(reading => {
 					let id = profileUsageIds.get(reading);
 					if (id === undefined) { id = ++profileUsageId; profileUsageIds.set(reading, id); }
 					return [id, profileQuotaTimeKey(reading, now)];
 				});
+				return [live, previewQuota !== undefined];
 			};
 			const profileCollapsed = new Set<ProfileCardId>();
 			let profileHover: ProfileCardId | undefined;
@@ -4100,6 +4116,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		// fork, quit), so the factory-level subscription never needs to be restored.
 		unsubscribeReview();
 		unsubscribeJobs();
+		unsubscribeQuotaPreview();
 		runningJobs = undefined;
 		stopProfilePoll();
 		oddPhaseRegistry.clear(ctx.sessionManager.getSessionId());

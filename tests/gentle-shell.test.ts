@@ -11,6 +11,7 @@ import { CURSOR_MARKER, matchesKey, stripTerminalSequences as stripAnsi, TuiAltS
 import { renderLayoutFrame, type LayoutBox } from "@earendil-works/pi-tui/dist/layout.js";
 import installGentleShell, { backgroundChangeRefreshesSettled, buildShellBarModel, createFooterStatusMemo, createActiveProfileReader, changesShortcut, devBinaryCard, extractQueuedText, fetchCodexUsage, fetchNanUsage, loadFileDiff, shellGitRunner, openInExternalEditor, usageShortcut, GentlePromptEditor } from "../extensions/gentle-shell.ts";
 import { PROFILES_OPEN_EVENT } from "../lib/profiles-open-request.ts";
+import { discoverDesktopUsageService } from "../lib/desktop-usage-service.ts";
 import { sharedCooldown } from "../lib/model-fallback-policy.ts";
 import { CODEX_USAGE_URL, NAN_QUOTA_URL, USAGE_SOURCE_EVENT, USAGE_SOURCE_SCHEMA } from "../lib/shell-usage.ts";
 import { bindSessionProfile, clearSessionProfileBinding, resetSessionProfileBindingsForTesting } from "../lib/session-profile-binding.ts";
@@ -983,6 +984,83 @@ test("PROFILE quotas repaint cached providers at identical timestamps without fe
 			} finally { themedFooter.dispose(); }
 		}
 	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
+});
+
+test("local quota preview appends sample data below live rows in the same PROFILE QUOTAS card", async t => {
+	const { default: installPreview } = await import("../dev/local-provider-quotas.ts");
+	const home = scopedDoubleEscCancelConfigHome(t);
+	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });
+	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "off", gitHistory: "on", diff: "off", tree: "off", profile: "on" }));
+	writeProfilesStore(home, { team: { worker: { model: "openai-codex/gpt-5.5" } } }, "team");
+	const { pi, handlers, commands } = fakePi();
+	const now = Date.parse("2030-01-01T00:00:00Z");
+	let requests = 0, renders = 0;
+	gentleShell(pi, { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" }, {
+		now: () => now,
+		fetch: async () => { requests++; throw new Error("fixture test: no transport calls expected"); },
+	});
+	const existingCommands = [...commands];
+	installPreview(pi);
+	const { ctx, ui } = fakeContext();
+	const keyProviders: string[] = [];
+	ctx.modelRegistry.getApiKeyForProvider = async provider => { keyProviders.push(provider); return undefined; };
+	await fire(handlers, "session_start", ctx);
+	await settle();
+	const liveUsage = await discoverDesktopUsageService(pi, ctx);
+	assert.ok(liveUsage);
+	const record = async (provider: string, percent: number) => {
+		const served = { ...ctx, model: { ...ctx.model!, provider } };
+		for (const handler of handlers.get("after_provider_response") ?? []) {
+			await handler({ headers: { "x-codex-primary-used-percent": String(percent), "x-codex-primary-window-minutes": "300" } }, served);
+		}
+	};
+	await record("openai-codex", 47);
+	await record("cpamc", 19);
+	const codex = liveUsage.read("openai-codex"), cpamc = liveUsage.read("cpamc");
+	assert.equal(codex.providers[0]?.snapshot?.limits[0]?.windows[0]?.usedPercent, 47);
+	assert.equal(cpamc.providers[0]?.snapshot?.limits[0]?.windows[0]?.usedPercent, 19);
+	assert.equal(cpamc.providers[0]?.refreshable, false);
+	const cooldown = sharedCooldown();
+	cooldown.markProvider("cpamc", now + 60_000);
+	t.after(() => cooldown.clearProvider("cpamc"));
+	const root = new VStack([{ component: { render: () => ["TRANSCRIPT"], invalidate() {} }, basis: 0, grow: 1 }]);
+	const host = { mode: "fullscreen", terminal: { rows: 60, columns: 160 }, layoutRoot: root, requestRender() { renders++; } };
+	const footer = (ui.footerFactory as any)(host, plainTheme, { getGitBranch: () => "main", getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} });
+	try {
+		const boxes = (box: any): any[] => [box, ...(box.children ?? []).flatMap(boxes)];
+		const frame = () => renderLayoutFrame(root, 160, 60, () => {});
+		const nav = boxes(frame().root).find(box => / MAIN +PROF /.test(stripAnsi(box.component.render(box.rect.width)[0] ?? "")) && typeof box.component.getContentWidth !== "function");
+		const x = stripAnsi(nav.component.render(nav.rect.width)[0]).indexOf("PROF");
+		assert.ok(x >= 0, "PROFILE tab is visible");
+		nav.component.handleMouse({ type: "click", button: "left", x, y: 0, width: 50, height: 3 });
+		const profile = () => stripAnsi(frame().lines.join("\n"));
+		const before = profile();
+		assert.match(before, /QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*codex 5h\s+[▰▱]+\s+47%/);
+		assert.doesNotMatch(before, /cpamc ·|Demo \(sample data\)|\b19%/, "live routing scope remains in force before the command");
+		pi.events.emit("gentle-pi:local-quota-preview/v1", undefined);
+		pi.events.emit("gentle-pi:local-quota-preview/v1", { provider: "cpamc" });
+		assert.equal(profile(), before, "invalid requests cannot publish fixture or arbitrary quota data");
+		const keysBefore = [...keyProviders], rendersBefore = renders;
+		const noticesBefore = [...ui.notices];
+		const preview = commands.get("local-quotas-preview");
+		assert.ok(preview);
+		await preview.handler("", ctx);
+		await settle();
+		assert.ok(renders > rendersBefore, "the command requests repaint on the open PROFILE tab");
+		const after = profile();
+		assert.match(after, /QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*codex 5h\s+[▰▱]+\s+47%[\s\S]*cpamc · Demo \(sample data\)[\s\S]*Sample 5h\s+[▰▱]+\s+28%[\s\S]*Sample week\s+[▰▱]+\s+61%[\s\S]*ROUTING/);
+		assert.equal((after.match(/QUOTAS/g) ?? []).length, 1);
+		assert.doesNotMatch(after, /\b19%/, "the sample bypasses scoping, not the live CPAMC reading");
+		assert.match(before, /ROUTING[\s\S]*worker[^\n]*openai-codex\/gpt-5\.5/);
+		assert.equal(after.split("ROUTING")[1].trimEnd(), before.split("ROUTING")[1].trimEnd(), "routing rows and count are unchanged apart from viewport padding");
+		assert.deepEqual([...commands], [...existingCommands, ["local-quotas-preview", preview]]);
+		assert.deepEqual(liveUsage.read("openai-codex"), codex);
+		assert.deepEqual(liveUsage.read("cpamc"), cpamc);
+		assert.equal(cooldown.available("cpamc/fixture-model", now), false, "the sample cannot clear a live cooldown");
+		assert.deepEqual(keyProviders, keysBefore);
+		assert.equal(requests, 0);
+		assert.deepEqual(ui.notices, [...noticesBefore, "Showing CPAMC sample data in PROFILE → QUOTAS. These are not account quotas."]);
+	} finally { liveUsage.dispose(); footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
 });
 
 test("PROFILE shows the opt-in OpenCode Go plan without skipping its routed models", async t => {
