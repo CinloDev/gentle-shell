@@ -745,7 +745,7 @@ test("Codex's main limit covers the whole provider; its extra limits cover one m
 });
 
 test("parseProviderUsage accepts an optional validated models binding on windows", () => {
-	const withModels = structuredClone(VALID_SOURCE_USAGE);
+	const withModels: ProviderUsage = structuredClone(VALID_SOURCE_USAGE);
 	withModels.limits[0].windows[0].models = ["gpt-5.5", "claude-opus-4-6"];
 	withModels.limits[0].windows[1].models = [];
 	const parsed = parseProviderUsage(withModels, "acme-cloud");
