@@ -61,7 +61,8 @@ export function gaugeTone(percent: number | null): GaugeTone {
 	return GAUGE_TONE.ACCENT;
 }
 
-export function paintGauge(percent: number | null, theme: GaugeTheme, cells: number = GAUGE_CELLS, paint?: GaugePaint): string {
+/** `tone` lets a caller whose bar shows what is left (not what is used) choose its own warning levels. */
+export function paintGauge(percent: number | null, theme: GaugeTheme, cells: number = GAUGE_CELLS, paint?: GaugePaint, tone: GaugeTone = gaugeTone(percent)): string {
 	const glyphs = gaugeGlyphs(paint && { filled: paint.filled, empty: paint.emptyGlyph });
 	const gauge = renderGauge(percent, cells, glyphs);
 	const filled = stripTrailing(gauge, glyphs.empty);
@@ -69,7 +70,6 @@ export function paintGauge(percent: number | null, theme: GaugeTheme, cells: num
 	// colors by gauge-theme.ts) paint directly, so the gauges alone recolor.
 	const isAnsi = (role: string | undefined): role is string => typeof role === "string" && role.startsWith("\x1b[");
 	const paintFg = (role: string | undefined, fallback: string, text: string): string => (isAnsi(role) ? `${role}${text}\x1b[39m` : theme.fg(role ?? fallback, text));
-	const tone = gaugeTone(percent);
 	const filledRole = tone === GAUGE_TONE.ACCENT ? paint?.ok : tone === GAUGE_TONE.WARNING ? paint?.warning : tone === GAUGE_TONE.ERROR ? paint?.error : undefined;
 	return paintFg(filledRole, tone, filled) + paintFg(paint?.empty, GAUGE_EMPTY_ROLE, gauge.slice(filled.length));
 }

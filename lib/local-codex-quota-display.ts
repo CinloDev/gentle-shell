@@ -8,7 +8,30 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 
 export type LocalCodexWindow = { usedPercent: number; resetAt: number | null };
 export type LocalCodexAccount = { fiveHour?: LocalCodexWindow; week?: LocalCodexWindow };
-export type LocalCodexQuotaReading = { fetchedAt: number; partial: boolean; accounts: LocalCodexAccount[] };
+/** A reading's account may carry the local part of its email so the user can tell accounts apart. */
+export type LocalNamedAccount = { name?: string };
+const ACCOUNT_NAME = /^[A-Za-z0-9._+-]{1,32}$/;
+
+export function isLocalAccountName(value: unknown): value is string {
+	return typeof value === "string" && ACCOUNT_NAME.test(value);
+}
+
+/** The part of a credential's email before the @, or undefined when it is not a plain short name. */
+export function localAccountName(entry: Record<string, unknown>): string | undefined {
+	for (const field of ["email", "account", "label"]) {
+		const value = entry[field];
+		if (typeof value !== "string" || !value.includes("@")) continue;
+		const name = value.slice(0, value.indexOf("@"));
+		return isLocalAccountName(name) ? name : undefined;
+	}
+	return undefined;
+}
+
+/** Display name for account `index`: its own name, else a position only when several accounts share the card. */
+export function localAccountLabel(name: unknown, index: number, count: number): string {
+	return isLocalAccountName(name) ? name : count > 1 ? `#${index + 1}` : "";
+}
+export type LocalCodexQuotaReading = { fetchedAt: number; partial: boolean; accounts: Array<LocalCodexAccount & LocalNamedAccount> };
 
 export function onlyFields(value: unknown, fields: readonly string[]): Record<string, unknown> | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).every(key => fields.includes(key))) return undefined;
@@ -31,8 +54,8 @@ export function parseLocalCodexDisplay(payload: unknown): ProviderUsage | undefi
 	if (!isLocalCodexEpochMs(fetchedAt) || typeof partial !== "boolean" || !Array.isArray(accounts) || accounts.length < 1 || accounts.length > MAX_LOCAL_CODEX_ACCOUNTS) return undefined;
 	const limits: ProviderUsage["limits"] = [];
 	for (let index = 0; index < accounts.length; index++) {
-		const account = onlyFields(accounts[index], ["fiveHour", "week"]);
-		if (!account) return undefined;
+		const account = onlyFields(accounts[index], ["name", "fiveHour", "week"]);
+		if (!account || (account.name !== undefined && !isLocalAccountName(account.name))) return undefined;
 		const windows: ProviderUsage["limits"][number]["windows"] = [];
 		for (const [key, label, windowSeconds] of [["fiveHour", "5h", CODEX_FIVE_HOUR_SECONDS], ["week", "week", CODEX_WEEK_SECONDS]] as const) {
 			const value = account[key];
@@ -46,7 +69,7 @@ export function parseLocalCodexDisplay(payload: unknown): ProviderUsage | undefi
 			windows.push({ label, windowSeconds, usedPercent, resetAt: reset });
 		}
 		if (!windows.length) return undefined;
-		limits.push({ name: accounts.length > 1 ? `#${index + 1}` : "", limitReached: false, windows });
+		limits.push({ name: localAccountLabel(account.name, index, accounts.length), limitReached: false, windows });
 	}
 	return { provider: "Local Codex", plan: partial ? "real · partial" : "real", fetchedAt, limits };
 }

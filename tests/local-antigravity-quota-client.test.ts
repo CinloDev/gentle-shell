@@ -81,16 +81,18 @@ test("queries at most sixteen credentials and marks the rest partial", async () 
 	assert.equal(result.status === "success" && result.reading.partial, true);
 });
 
-test("the display seam renders anonymous Gemini and Claude/GPT rows and rejects malformed payloads", () => {
+test("the display seam renders Gemini and Claude/GPT windows per account and rejects malformed payloads", () => {
 	const week = { usedPercent: 75, resetAt: now + 3_600_000 };
 	const single = parseLocalAntigravityDisplay({ fetchedAt: now, partial: false, accounts: [{ gemini: { week }, claudeGpt: { fiveHour: { usedPercent: 0, resetAt: null } } }] });
 	assert.deepEqual(single, { provider: "Local Antigravity", plan: "real", fetchedAt: now, limits: [
-		{ name: "Gemini", limitReached: false, windows: [{ label: "week", windowSeconds: 604_800, usedPercent: 75, resetAt: now + 3_600_000 }] },
-		{ name: "Claude/GPT", limitReached: false, windows: [{ label: "5h", windowSeconds: 18_000, usedPercent: 0, resetAt: null }] },
+		{ name: "", limitReached: false, windows: [
+			{ label: "Gemini week", windowSeconds: 604_800, usedPercent: 75, resetAt: now + 3_600_000 },
+			{ label: "Claude/GPT 5h", windowSeconds: 18_000, usedPercent: 0, resetAt: null },
+		] },
 	] });
 	const multiple = parseLocalAntigravityDisplay({ fetchedAt: now, partial: true, accounts: [{ gemini: { week } }, { claudeGpt: { week } }] });
 	assert.equal(multiple?.plan, "real · partial");
-	assert.deepEqual(multiple?.limits.map(limit => limit.name), ["#1 Gemini", "#2 Claude/GPT"]);
+	assert.deepEqual(multiple?.limits.map(limit => [limit.name, limit.windows.map(window => window.label)]), [["#1", ["Gemini week"]], ["#2", ["Claude/GPT week"]]]);
 	for (const accounts of [
 		[], [{}], [{ gemini: {} }], [{ gemini: { week }, other: { week } }], [{ gemini: { week: { ...week, usedPercent: 101 } } }],
 		[{ gemini: { week: { ...week, label: "injected" } } }], [{ gemini: { week: { ...week, resetAt: "injected" } } }], Array(17).fill({ gemini: { week } }),

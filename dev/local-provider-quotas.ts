@@ -6,10 +6,23 @@ import { isUsableManagementKey, listLocalCredentials, readLocalCodexQuota, type 
 import { readLocalAntigravityQuota } from "./local-antigravity-quota-client.ts";
 import installLocalOpenCodeGoUsage from "./local-opencode-go-usage.ts";
 import { readEasyCliProxyManagementKey } from "./local-ecpa-key.ts";
+import { configuredCredentialFilter } from "./local-quota-models.ts";
 
 type LocalQuotaDeps = { readKey?: () => string | undefined; transport?: LocalCodexTransport; now?: () => number };
 
 const accounts = (count: number) => `${count} account${count === 1 ? "" : "s"}`;
+
+/** Pi's model ids served by the local core (any provider whose base URL is loopback port 8317). */
+function localPiModels(ctx: { modelRegistry?: { getAll(): Array<{ id: string; baseUrl?: string }> } }): string[] {
+	let all: Array<{ id: string; baseUrl?: string }> = [];
+	try { all = ctx.modelRegistry?.getAll() ?? []; } catch { return []; }
+	return all.filter(model => {
+		try {
+			const url = new URL(model.baseUrl ?? "");
+			return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.port === "8317";
+		} catch { return false; }
+	}).map(model => model.id);
+}
 
 export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: LocalQuotaDeps = {}): void {
 	installLocalOpenCodeGoUsage(pi);
@@ -22,7 +35,7 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 	});
 	let refreshing = false;
 	pi.registerCommand("local-quotas-refresh", {
-		description: "Refresh real local Codex and Antigravity (Gemini, Claude/GPT) quotas in PROFILE → QUOTAS (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",
+		description: "Refresh real local Codex and Antigravity (Gemini, Claude/GPT) quotas in PROFILE → QUOTAS for the accounts your local models use (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",
 		handler: async (args, ctx) => {
 			const notify = (message: string, kind: "info" | "warning") => { if (ctx.hasUI) ctx.ui.notify(message, kind); };
 			if (args.trim()) {
@@ -41,8 +54,10 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 					return;
 				}
 				const files = await listLocalCredentials(key, deps.transport);
+				// Show only the accounts and model groups Pi can actually route to.
+				const filter = files && await configuredCredentialFilter(files, key, deps.transport, localPiModels(ctx));
 				const [codex, antigravity] = files
-					? await Promise.all([readLocalCodexQuota(files, key, deps.transport, deps.now), readLocalAntigravityQuota(files, key, deps.transport, deps.now)])
+					? await Promise.all([readLocalCodexQuota(files, key, deps.transport, deps.now, filter), readLocalAntigravityQuota(files, key, deps.transport, deps.now, filter)])
 					: [undefined, undefined];
 				const parts: string[] = [];
 				let partial = false;

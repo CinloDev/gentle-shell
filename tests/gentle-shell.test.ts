@@ -1101,14 +1101,14 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		await refresh.handler("", ctx);
 		assert.ok(renders > rendersAtRefresh);
 		const partial = profile();
-		assert.match(partial, /ecpa · gpt-5\.5[\s\S]*QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*47%[\s\S]*Demo \(sample data\)[\s\S]*61%[\s\S]*Local Codex · real · partial[\s\S]*5h\s+[▰▱]+\s+99% · 1h 3m[\s\S]*week\s+[▰▱]+\s+34%[\s\S]*ROUTING/);
+		assert.match(partial, /ecpa · gpt-5\.5[\s\S]*QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*47%[\s\S]*Demo \(sample data\)[\s\S]*61%[\s\S]*Codex · partial · just now\s+% left[\s\S]*5h\s+[▰▱]+\s+1% 1h 3m[\s\S]*week\s+[▰▱]+\s+66%[\s\S]*ROUTING/);
 		assert.equal(ui.notices.at(-1), "Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account (partial: some readings were omitted).");
-		assert.doesNotMatch(partial, /fixture-account|fixture-management-key|private relay|\b19%/);
+		assert.doesNotMatch(partial, /fixture-account|fixture-management-key|private relay|\b18%/);
 		localMode = "healthy";
 		await refresh.handler("", ctx);
 		const healthy = profile();
-		assert.match(healthy, /Local Codex · real · updated just now[\s\S]*#1 5h\s+[▰▱]+\s+82%[\s\S]*#2 5h\s+[▰▱]+\s+82%/);
-		assert.doesNotMatch(healthy, /partial|\b99%/, "a successful refresh at the same clock time replaces the partial display");
+		assert.match(healthy, /Codex · just now\s+% left[\s\S]*#1\s+5h\s+[▰▱]+\s+18%[\s\S]*#2\s+5h\s+[▰▱]+\s+18%/);
+		assert.doesNotMatch(healthy, /partial|\b1%/, "a successful refresh at the same clock time replaces the partial display");
 		assert.equal(healthy.split("ROUTING")[1].trimEnd(), ecpaBefore.split("ROUTING")[1].trimEnd());
 		localMode = "unavailable";
 		await refresh.handler("", ctx);
@@ -1118,7 +1118,7 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		assert.equal(profile(), healthy, "the Antigravity display seam rejects malformed payloads");
 		pi.events.emit(antigravityEvent, { fetchedAt: now, partial: false, accounts: [{ gemini: { week: { usedPercent: 88, resetAt: null } }, claudeGpt: { fiveHour: { usedPercent: 13, resetAt: null } } }] });
 		const withAntigravity = profile();
-		assert.match(withAntigravity, /Local Codex · real[\s\S]*Local Antigravity · real · updated just now[\s\S]*Gemini week\s+[▰▱]+\s+88%[\s\S]*Claude\/GPT 5h\s+[▰▱]+\s+13%[\s\S]*ROUTING/);
+		assert.match(withAntigravity, /Codex · just now[\s\S]*Antigravity · just now\s+% left[\s\S]*Gemini week\s+[▰▱]+\s+12%[\s\S]*Claude\/GPT 5h\s+[▰▱]+\s+87%[\s\S]*ROUTING/);
 		assert.equal(withAntigravity.split("ROUTING")[1].trimEnd(), ecpaBefore.split("ROUTING")[1].trimEnd());
 		assert.deepEqual(ui.notices, [...noticesBefore, "Showing CPAMC sample data in PROFILE → QUOTAS. These are not account quotas.", failed,
 			"Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account (partial: some readings were omitted).", "Refreshed real local quotas in PROFILE → QUOTAS: Codex 2 accounts.", failed]);
