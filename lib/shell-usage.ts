@@ -18,7 +18,15 @@ export interface UsageWindow {
 	// needed; nothing renders these fields directly.
 	used?: number;
 	budget?: number;
+	// Bound model ids the window's account serves (CPAMC publisher only).
+	// Optional and validated: absent or empty keeps today's rows byte-identical.
+	models?: string[];
 }
+
+// Strict allowlist for a bound model id: validated only, never invented.
+const WINDOW_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const MAX_WINDOW_MODELS = 32;
+const MAX_WINDOW_MODEL_LENGTH = 128;
 
 export interface UsageLimit {
 	name: string;
@@ -207,6 +215,22 @@ function isFiniteNumber(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value);
 }
 
+function parseWindowModels(value: unknown): string[] | undefined | null {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value)) return null;
+	if (value.length === 0) return undefined;
+	if (value.length > MAX_WINDOW_MODELS) return null;
+	const models: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string") return null;
+		if (entry.length === 0 || entry.length > MAX_WINDOW_MODEL_LENGTH) return null;
+		if (entry.trim() !== entry || entry.length === 0) return null;
+		if (!WINDOW_MODEL_PATTERN.test(entry)) return null;
+		models.push(entry);
+	}
+	return models;
+}
+
 function parseSourceUsageWindow(value: unknown): UsageWindow | undefined {
 	if (!value || typeof value !== "object") return undefined;
 	const raw = value as Record<string, unknown>;
@@ -216,9 +240,12 @@ function parseSourceUsageWindow(value: unknown): UsageWindow | undefined {
 	if (raw.resetAt !== null && !isFiniteNumber(raw.resetAt)) return undefined;
 	if (raw.used !== undefined && !isFiniteNumber(raw.used)) return undefined;
 	if (raw.budget !== undefined && !isFiniteNumber(raw.budget)) return undefined;
+	const models = parseWindowModels(raw.models);
+	if (models === null) return undefined;
 	const window: UsageWindow = { label: raw.label, usedPercent: raw.usedPercent, windowSeconds: raw.windowSeconds, resetAt: raw.resetAt as number | null };
 	if (raw.used !== undefined) window.used = raw.used as number;
 	if (raw.budget !== undefined) window.budget = raw.budget as number;
+	if (models !== undefined) window.models = models;
 	return window;
 }
 

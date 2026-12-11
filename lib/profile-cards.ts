@@ -11,6 +11,9 @@ import type { Density } from "./visual-customization-policy.ts";
 // module only paints it. No filesystem, network or Git work ever happens here,
 // matching the bound readers the rest of the rail depends on.
 
+/** Local development request: a null signal, never a reading or configuration. */
+export const LOCAL_QUOTA_PREVIEW_REQUEST = "gentle-pi:local-quota-preview/v1";
+
 export type ProfileCardsSnapshot = {
 	/** The active profile's display label ("name (session)") with its tier, when one is active. */
 	profile?: { label: string; tier?: string };
@@ -20,6 +23,11 @@ export type ProfileCardsSnapshot = {
 	routing: Array<{ role: string; model: string; effort?: string }>;
 	/** All cached providers, without assuming a provider identifies a profile. */
 	quotas?: readonly ProviderUsage[];
+	/** Display-only sample; never scoped to the profile or treated as a fetched reading. */
+	previewQuota?: Pick<ProviderUsage, "provider" | "plan" | "limits">;
+	/** Anonymous real local Codex reading; never routed or placed in the live usage store. */
+	localCodexQuota?: ProviderUsage;
+	localAntigravityQuota?: ProviderUsage;
 	/** Host clock for the shared reset-label policy; no clock or polling here. */
 	now?: number;
 	/** Already-resolved host gauge styling; painting never reads theme files. */
@@ -108,20 +116,19 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	const scoped = snapshot.routing.length
 		? (snapshot.quotas ?? []).filter(usage => routed.has(usage.provider))
 		: snapshot.quotas ?? [];
-	for (const usage of scoped) {
+	const appendQuota = (usage: NonNullable<ProfileCardsSnapshot["previewQuota"]>, now: number, age?: string, routedModels?: ReadonlySet<string>) => {
 		const room = Math.max(0, width - PANEL_ROW_INDENT);
-		const now = snapshot.now ?? usage.fetchedAt;
-		quotaBody.push(renderPanelRow(width, theme.fg("text", truncateToWidth([usage.provider, usage.plan, updatedAgo(usage.fetchedAt, now)].filter(Boolean).join(" · "), room, "…"))));
+		quotaBody.push(renderPanelRow(width, theme.fg("text", truncateToWidth([usage.provider, usage.plan, age].filter(Boolean).join(" · "), room, "…"))));
 		const limits = groupUsageLimits(usage.limits);
-		const matched = limits.filter(limit => routed.get(usage.provider)?.has(limit.name));
+		const matched = routedModels ? limits.filter(limit => routedModels.has(limit.name)) : [];
 		// Referenced provider whose named models match some rows: show just those
 		// rows (plus window rows without a model name, like Codex 5h/week). No
 		// matching model (renamed/absent id) falls back to the provider's full
 		// cached rows instead of silently hiding real data.
 		const visibleLimits = matched.length ? matched : limits;
 		const rows = visibleLimits.flatMap(limit => limit.windows
-			.filter(window => Number.isFinite(window.usedPercent) && (matched.length ? routed.get(usage.provider)!.has(limit.name) : true))
-			.map(window => ({ name: [limit.name, window.label].filter(Boolean).join(" "), window, reset: compactReset(window.resetAt, now) })));
+			.filter(window => Number.isFinite(window.usedPercent))
+			.map(window => ({ name: [limit.name, window.label].filter(Boolean).join(" "), window, reset: compactReset(window.resetAt, now), models: Array.isArray(window.models) ? window.models.filter((model): model is string => typeof model === "string" && model.length > 0) : [] })));
 		// One provider owns one column grid. The gauge gets priority: names take
 		// their natural width capped at half the row, the gauge claims up to its
 		// 16-cell budget, and the compact reset suffix appears only when a
@@ -140,11 +147,28 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 			const percent = `${Math.round(row.window.usedPercent)}%`.padStart(4);
 			const tail = showReset && row.reset ? theme.fg("muted", ` · ${row.reset}`) : "";
 			quotaBody.push(renderPanelRow(width, `${theme.fg("muted", name)} ${paintGauge(row.window.usedPercent, theme, cells, snapshot.gauge)} ${theme.fg("text", percent)}${tail}`));
+			// A validated per-window models binding paints as muted secondary text
+			// on its own indented line; windows without one keep today's rows
+			// byte-identical and the gauge grid never shifts for them.
+			if (row.models.length) quotaBody.push(renderPanelRow(width, theme.fg("muted", truncateToWidth(`↳ ${row.models.join(", ")}`, room, "…"))));
 		}
+	};
+	for (const usage of scoped) {
+		const now = snapshot.now ?? usage.fetchedAt;
+		appendQuota(usage, now, updatedAgo(usage.fetchedAt, now), routed.get(usage.provider));
 	}
-	if (!quotaBody.length) {
+	const quotaHint = !quotaBody.length;
+	if (quotaHint) {
 		quotaBody.push(renderPanelRow(width, theme.fg("muted", snapshot.quotas?.length ? "No cached quotas match this profile's routing" : "Run /gentle:usage to fetch")));
-		var quotaHint = true;
+	}
+	if (snapshot.previewQuota) appendQuota(snapshot.previewQuota, snapshot.now ?? 0);
+	if (snapshot.localCodexQuota) {
+		const now = snapshot.now ?? snapshot.localCodexQuota.fetchedAt;
+		appendQuota(snapshot.localCodexQuota, now, updatedAgo(snapshot.localCodexQuota.fetchedAt, now));
+	}
+	if (snapshot.localAntigravityQuota) {
+		const now = snapshot.now ?? snapshot.localAntigravityQuota.fetchedAt;
+		appendQuota(snapshot.localAntigravityQuota, now, updatedAgo(snapshot.localAntigravityQuota.fetchedAt, now));
 	}
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {
