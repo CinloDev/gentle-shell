@@ -21,19 +21,23 @@ With a trusted EasyCLIProxyAPI instance exposing the v8 management API at `http:
 Run `/local-quotas-refresh` (no arguments), then open **PROF → QUOTAS**. One refresh lists the core's credentials once and reads the matching Codex or Antigravity accounts. The local sections appear below any official quota rows and the separate demo, if enabled. Each account is headed by the part of its email before the `@` (for example `pelusa`), with its windows indented below:
 
 ```
-Antigravity · partial · just now  % left
+Codex · just now                    % left
+team.01
+  5h ▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  19%
+──────────────────────────────────────────
+Antigravity · partial · just now    % left
 pelusa
-  Gemini 5h   ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰  98% 4h 46m
-  Gemini week ▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱  12% 1d 16h
+  5h   ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰  98% 4h 46m
+  week ▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  12% 1d 16h
 ```
 
-The bar and percent show what is **left**: a full bar means plenty of quota. The percent turns yellow at 20% left or less and red at 5% or less. The reset time sits on the right edge. The account name is shown only on screen; it is not logged or saved. An account whose email part is not a plain short name is shown by position (`#2`) instead.
+The provider name (`Codex`, `Antigravity`) is painted in the theme's accent color, and a thin rule separates one provider from the next. The window label (`5h`, `week`) sits right next to its bar, and the bar fills the rest of the row. The bar and percent show what is **left**: a full bar means plenty of quota. The percent turns yellow at 20% left or less and red at 5% or less. The reset time sits on the right edge. The account name is shown only on screen; it is not logged or saved. An account whose email part is not a plain short name is shown by position (`#2`) instead.
 
 **Only models in use in this session.** The refresh starts with the live orchestrator (**MODEL**) and explicit agent routes in the active profile. Unused catalog entries and fallback models do not count. No local model in scope means no management request. Switching to a different set of local models hides the old rows; run `/local-quotas-refresh` again for the new scope.
 
 The core reports which model ids each credential serves (`/v8/management/credentials/models`). An exact alias or a variant such as `pelusa/gemini-4-hydrogen-high` can match `pelusa/gemini-4-hydrogen`. If the core cannot verify an account's aliases, it is left out. Shared limits appear once: Codex reports one set of windows per account, and Antigravity reports one per matching family per account. An account used only for Gemini shows no `Claude/GPT` rows.
 
-Antigravity rows show the remaining share Google reports per model family: `Gemini` (Gemini models) and `Claude/GPT` (Claude and GPT models through Antigravity), each with its 5-hour and weekly window. The refresh reads enabled Antigravity OAuth credentials that carry a project id, at most sixteen, in parallel. Accounts that Google rejects (for example "Verify your account to continue") or that return no recognized window are omitted and mark the result **partial**. Unknown model groups are ignored. Gemini API keys and Gemini CLI credentials are not read.
+Antigravity rows show the remaining share Google reports per model family: Gemini models and `Claude/GPT` (Claude and GPT models through Antigravity), each with its 5-hour and weekly window. An account used only for Gemini labels its rows just `5h` and `week`. When an account also shows `Claude/GPT` rows, every row keeps its family name (`Gemini 5h`, `Claude/GPT week`). The refresh reads enabled Antigravity OAuth credentials that carry a project id, at most sixteen, in parallel. Accounts that Google rejects (for example "Verify your account to continue") or that return no recognized window are omitted and mark the result **partial**. Unknown model groups are ignored. Gemini API keys and Gemini CLI credentials are not read.
 
 Codex shows only recognized 5-hour and weekly windows from matching enabled OAuth credentials. The refresh checks at most eight matching credentials serially. An absent optional window does not make a result partial. If the credential listing fails, existing readings remain visible only for the same session and model scope. When the listing succeeds, only accounts verified on that refresh are displayed; sample data is never used as a replacement.
 

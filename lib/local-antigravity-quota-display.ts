@@ -27,6 +27,9 @@ export function parseLocalAntigravityDisplay(payload: unknown): ProviderUsage | 
 		if (!account || (account.name !== undefined && !isLocalAccountName(account.name))) return undefined;
 		// One limit per account: its name heads the rows, each window is labeled with its model group.
 		const windows: ProviderUsage["limits"][number]["windows"] = [];
+		// Under the Antigravity header a Gemini-only account needs no group name;
+		// once Claude/GPT appears too, every window keeps its group to stay unambiguous.
+		const geminiOnly = account.claudeGpt === undefined;
 		for (const group of GROUP_KEYS) {
 			if (account[group] === undefined) continue;
 			const windowsRaw = onlyFields(account[group], ["fiveHour", "week"]);
@@ -38,7 +41,7 @@ export function parseLocalAntigravityDisplay(payload: unknown): ProviderUsage | 
 				if (!raw || !isLocalCodexPercent(raw.usedPercent)) return undefined;
 				const reset = raw.resetAt === null ? null : isLocalCodexEpochMs(raw.resetAt) ? raw.resetAt : undefined;
 				if (reset === undefined) return undefined;
-				windows.push({ label: `${ANTIGRAVITY_GROUPS[group]} ${label}`, windowSeconds, usedPercent: raw.usedPercent, resetAt: reset });
+				windows.push({ label: geminiOnly ? label : `${ANTIGRAVITY_GROUPS[group]} ${label}`, windowSeconds, usedPercent: raw.usedPercent, resetAt: reset });
 			}
 			if (windows.length === before) return undefined;
 		}

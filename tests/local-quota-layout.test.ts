@@ -105,21 +105,29 @@ test("local quota rows group windows under accounts, show what is left and ancho
 	const rows = buildProfileCards({ routing: [], now, localCodexQuota, localAntigravityQuota }, { fg: (_role, text) => text }, 44).rows;
 	const text = plain(rows);
 	const start = text.findIndex(row => row.includes("Codex · just now"));
-	assert.deepEqual(text.slice(start, start + 9), [
+	// Window labels sit right next to the bar, which takes the rest of the row;
+	// a Gemini-only account drops the redundant "Gemini" under the Antigravity header;
+	// a thin rule separates one provider from the next.
+	assert.deepEqual(text.slice(start, start + 10), [
 		`  Codex · just now${" ".repeat(20)}% left`,
 		"  team.01",
-		`    5h${" ".repeat(17)}${"▰".repeat(3)}${"▱".repeat(13)}  19%`,
+		`    5h ${"▰".repeat(6)}${"▱".repeat(26)}  19%`,
+		`  ${"─".repeat(42)}`,
 		"  Antigravity · partial · just now    % left",
 		"  pelusa",
-		`    Gemini 5h   ${"▰".repeat(16)}  98% 4h 46m`,
-		`    Gemini week ${"▰".repeat(2)}${"▱".repeat(14)}  12% 1d 16h`,
+		`    5h   ${"▰".repeat(23)}  98% 4h 46m`,
+		`    week ${"▰".repeat(3)}${"▱".repeat(20)}  12% 1d 16h`,
 		"  torvy",
-		`    Gemini 5h   ${"▱".repeat(16)}   0%     1m`,
+		`    5h   ${"▱".repeat(23)}   0%     1m`,
 	]);
-	assert.ok(text.slice(start, start + 9).every(row => row.length <= 44), "no local row overflows the card");
-	const painted = buildProfileCards({ routing: [], now, localAntigravityQuota }, roles, 44).rows.join("\n");
-	assert.match(painted, /\x1b\[32m▰{16}\x1b\[39m[^\n]*\x1b\[37m  98%/, "plenty left paints in the normal tone");
-	assert.match(painted, /\x1b\[33m▰▰\x1b\[39m[^\n]*\x1b\[33m  12%/, "20% or less left warns");
+	assert.ok(text.slice(start, start + 10).every(row => row.length <= 44), "no local row overflows the card");
+	const painted = buildProfileCards({ routing: [], now, localCodexQuota, localAntigravityQuota }, roles, 44).rows.join("\n");
+	assert.match(painted, /\x1b\[32mCodex\x1b\[39m\x1b\[90m · just now/, "the provider name is painted in the accent tone");
+	assert.match(painted, /\x1b\[32mAntigravity\x1b\[39m\x1b\[90m · partial · just now/, "every provider header is accented");
+	assert.match(painted, /\x1b\[(?:39|30)m─{42}/, "the separator uses a border tone, not text");
+	assert.equal((painted.match(/─{42}/g) ?? []).length, 1, "no rule above the first provider");
+	assert.match(painted, /\x1b\[32m▰{23}\x1b\[39m[^\n]*\x1b\[37m  98%/, "plenty left paints in the normal tone");
+	assert.match(painted, /\x1b\[33m▰{3}\x1b\[39m[^\n]*\x1b\[33m  12%/, "20% or less left warns");
 	assert.match(painted, /\x1b\[31m   0%/, "5% or less left is an error even when the bar is empty");
 });
 
