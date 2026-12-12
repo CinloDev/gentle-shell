@@ -66,22 +66,30 @@ function providerHeader(theme: ProfileCardsTheme, name: string, rest: Array<stri
 	return theme.fg("accent", header.slice(0, nameEnd)) + (header.length > nameEnd ? theme.fg("muted", header.slice(nameEnd)) : "");
 }
 
+type QuotaBlock = {
+	name: string;
+	/** Muted header pieces after the accented name (plan, age). */
+	rest: Array<string | undefined>;
+	limits: ProviderUsage["limits"];
+	/** Paint a window's validated `models` binding as a muted line under it. */
+	showModels?: boolean;
+};
+
 /**
- * Local account quotas: a provider header ("Antigravity · partial · just now", "% left" on the right)
- * with the provider name accented, then each account's name with its windows indented below.
- * Columns are laid out from the right edge: reset time, percent left, then the bar, which takes
- * all the room left after the shortest label column. A thin rule separates it from a previous provider.
+ * One provider block in the shared "what is left" style: a header ("Antigravity · partial · just now",
+ * "% left" on the right) with the provider name accented, then each limit's group name with its windows
+ * indented below. Columns are laid out from the right edge: reset time, percent left, then the bar,
+ * which takes all the room left after the shortest label column. A thin rule separates it from a
+ * previous provider. Local accounts and /gentle:usage providers both draw through here.
  */
-function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTheme, width: number, gauge?: GaugePaint, separated = false): string[] {
+function quotaBlockRows(block: QuotaBlock, now: number, theme: ProfileCardsTheme, width: number, gauge?: GaugePaint, separated = false): string[] {
 	const out: string[] = [];
 	const room = Math.max(0, width - PANEL_ROW_INDENT);
 	if (separated) out.push(renderPanelRow(width, theme.fg("borderMuted", "─".repeat(room))));
-	const plan = usage.plan?.replace(/^real(?: · )?/, "");
-	const name = usage.provider.replace(/^Local /, "");
-	const header = providerHeader(theme, name, [plan, updatedAgo(usage.fetchedAt, now).replace(/^updated /, "")], Math.max(1, room - 7));
+	const header = providerHeader(theme, block.name, block.rest, Math.max(1, room - 7));
 	const legend = "% left";
 	out.push(renderPanelRow(width, header, theme.fg("muted", legend)));
-	const windows = usage.limits.flatMap(limit => limit.windows.filter(window => Number.isFinite(window.usedPercent)));
+	const windows = block.limits.flatMap(limit => limit.windows.filter(window => Number.isFinite(window.usedPercent)));
 	const windowRoom = Math.max(0, width - LOCAL_WINDOW_INDENT);
 	const resetWidth = Math.max(0, ...windows.map(window => visibleWidth(compactReset(window.resetAt, now))));
 	const desiredName = Math.max(1, ...windows.map(window => visibleWidth(window.label)));
@@ -91,7 +99,7 @@ function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTh
 	if (cells < 4 && resetColumn) { resetColumn = 0; cells = windowRoom - fixed() - desiredName; }
 	cells = Math.max(2, cells);
 	const nameWidth = Math.max(1, windowRoom - fixed() - cells);
-	for (const limit of usage.limits) {
+	for (const limit of block.limits) {
 		const shown = limit.windows.filter(window => Number.isFinite(window.usedPercent));
 		if (!shown.length) continue;
 		if (limit.name) out.push(renderPanelRow(width, theme.fg("text", truncateToWidth(limit.name, room, "…"))));
@@ -103,9 +111,18 @@ function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTh
 			const percent = ` ${`${Math.round(left)}%`.padStart(4)}`;
 			const reset = resetColumn ? theme.fg("muted", ` ${compactReset(window.resetAt, now).padStart(resetWidth)}`) : "";
 			out.push(renderPanelRow(width, `${theme.fg("muted", name)} ${paintGauge(left, theme, cells, gauge, tone)}${theme.fg(tone === "accent" ? "text" : tone, percent)}${reset}`, "", LOCAL_WINDOW_INDENT));
+			if (!block.showModels) continue;
+			const models = Array.isArray(window.models) ? window.models.filter((model): model is string => typeof model === "string" && model.length > 0) : [];
+			if (models.length) out.push(renderPanelRow(width, theme.fg("muted", truncateToWidth(`↳ ${models.join(", ")}`, windowRoom, "…")), "", LOCAL_WINDOW_INDENT));
 		}
 	}
 	return out;
+}
+
+function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTheme, width: number, gauge?: GaugePaint, separated = false): string[] {
+	const plan = usage.plan?.replace(/^real(?: · )?/, "");
+	const name = usage.provider.replace(/^Local /, "");
+	return quotaBlockRows({ name, rest: [plan, updatedAgo(usage.fetchedAt, now).replace(/^updated /, "")], limits: usage.limits }, now, theme, width, gauge, separated);
 }
 
 /** Time-dependent PROFILE labels, before routing, width or collapse hides any rows. */
@@ -178,42 +195,20 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	// Providers drawn so far: a thin rule goes before every provider block but the first.
 	let providerCount = 0;
 	const appendQuota = (usage: NonNullable<ProfileCardsSnapshot["previewQuota"]>, now: number, age?: string, routedModels?: ReadonlySet<string>) => {
-		const room = Math.max(0, width - PANEL_ROW_INDENT);
-		if (providerCount++ > 0) quotaBody.push(renderPanelRow(width, theme.fg("borderMuted", "─".repeat(room))));
-		quotaBody.push(renderPanelRow(width, providerHeader(theme, usage.provider, [usage.plan, age], room)));
 		const limits = groupUsageLimits(usage.limits);
 		const matched = routedModels ? limits.filter(limit => routedModels.has(limit.name)) : [];
 		// Referenced provider whose named models match some rows: show just those
 		// rows (plus window rows without a model name, like Codex 5h/week). No
 		// matching model (renamed/absent id) falls back to the provider's full
 		// cached rows instead of silently hiding real data.
-		const visibleLimits = matched.length ? matched : limits;
-		const rows = visibleLimits.flatMap(limit => limit.windows
-			.filter(window => Number.isFinite(window.usedPercent))
-			.map(window => ({ name: [limit.name, window.label].filter(Boolean).join(" "), window, reset: compactReset(window.resetAt, now), models: Array.isArray(window.models) ? window.models.filter((model): model is string => typeof model === "string" && model.length > 0) : [] })));
-		// One provider owns one column grid. The gauge gets priority: names take
-		// their natural width capped at half the row, the gauge claims up to its
-		// 16-cell budget, and the compact reset suffix appears only when a
-		// near-full gauge still fits. Never a clipped right-hand fact.
-		const desiredName = Math.min(Math.floor(room / 2), Math.max(1, ...rows.map(row => visibleWidth(row.name))));
-		const resetWidth = Math.max(0, ...rows.map(row => row.reset ? visibleWidth(` · ${row.reset}`) : 0));
-		const fixed = 6; // two gauge separators plus a 4-column percentage
-		let showReset = resetWidth > 0;
-		let cells = Math.min(16, room - desiredName - fixed - (showReset ? resetWidth : 0));
-		if (cells < 4 && showReset) { showReset = false; cells = Math.min(16, room - desiredName - fixed); }
-		if (cells < 2) cells = 2;
-		const nameWidth = Math.max(1, Math.min(desiredName, room - cells - fixed - (showReset ? resetWidth : 0)));
-		for (const row of rows) {
-			const label = truncateToWidth(row.name, nameWidth, "…");
-			const name = label + " ".repeat(Math.max(0, nameWidth - visibleWidth(label)));
-			const percent = `${Math.round(row.window.usedPercent)}%`.padStart(4);
-			const tail = showReset && row.reset ? theme.fg("muted", ` · ${row.reset}`) : "";
-			quotaBody.push(renderPanelRow(width, `${theme.fg("muted", name)} ${paintGauge(row.window.usedPercent, theme, cells, snapshot.gauge)} ${theme.fg("text", percent)}${tail}`));
-			// A validated per-window models binding paints as muted secondary text
-			// on its own indented line; windows without one keep today's rows
-			// byte-identical and the gauge grid never shifts for them.
-			if (row.models.length) quotaBody.push(renderPanelRow(width, theme.fg("muted", truncateToWidth(`↳ ${row.models.join(", ")}`, room, "…"))));
-		}
+		// Consecutive limits of one group (codex 5h, codex week) share a single name row.
+		const visibleLimits = (matched.length ? matched : limits).reduce<typeof limits>((merged, limit) => {
+			const last = merged[merged.length - 1];
+			if (last && limit.name && last.name === limit.name) merged[merged.length - 1] = { ...last, windows: [...last.windows, ...limit.windows] };
+			else merged.push(limit);
+			return merged;
+		}, []);
+		quotaBody.push(...quotaBlockRows({ name: usage.provider, rest: [usage.plan, age], limits: visibleLimits, showModels: true }, now, theme, width, snapshot.gauge, providerCount++ > 0));
 	};
 	for (const usage of scoped) {
 		const now = snapshot.now ?? usage.fetchedAt;

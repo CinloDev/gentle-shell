@@ -498,7 +498,7 @@ test("the PROFILE destination keeps the transcript and header byte-identical to 
 		assert.match(activated.join("\n"), /PROFILE/, "the PROFILE cards are painted");
 		assert.match(activated.join("\n"), /team \(session\)/, "the profile card shows the active profile");
 		assert.match(activated.join("\n"), /team \(session\)[\s\S]*explore → nan\/qwen/, "routing rows are painted");
-		assert.match(activated.join("\n"), /codex 5h/, "the scoped cached quota rows are painted without any fetch");
+		assert.match(activated.join("\n"), /codex[^\n]*\n[^\n]*5h[^\n]*\n[^\n]*week/, "the scoped cached quota rows are painted without any fetch");
 		const off = measure(disabled);
 		const on = measure(enabled, false, off.positions);
 		console.log("profile destination", JSON.stringify({ off: off.renderCalls, on: on.renderCalls, contentWidth: on.contentWidth, viewportHeight: on.viewportHeight, medianMs: { off: off.medianMs, on: on.medianMs } }));
