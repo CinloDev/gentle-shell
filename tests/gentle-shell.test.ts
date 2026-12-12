@@ -889,7 +889,7 @@ test("PROFILE quotas repaint cached providers at identical timestamps without fe
 	const root = new VStack([{ component: { render: () => ["TRANSCRIPT"], invalidate() {} }, basis: 0, grow: 1 }]);
 	const host = { mode: "fullscreen", terminal: { rows: 60, columns: 160 }, layoutRoot: root, requestRender() { renders++; } };
 	const quotaTheme = { ...plainTheme, fg(color: string, value: string) {
-		if (color === "text" && value.startsWith("openai-codex · updated ")) quotaPaints++;
+		if (color === "muted" && value.startsWith(" · ") && value.includes("updated ")) quotaPaints++;
 		return plainTheme.fg(color, value);
 	} };
 	const footer = (ui.footerFactory as any)(host, quotaTheme, { getGitBranch: () => "main", getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} });

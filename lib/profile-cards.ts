@@ -59,6 +59,13 @@ function leftTone(left: number): GaugeTone {
 	return left <= LOCAL_LEFT_ERROR ? "error" : left <= LOCAL_LEFT_WARNING ? "warning" : "accent";
 }
 
+/** Provider header text: the name in accent, the rest (plan, age) muted. Truncates the joined text first, then splits at the name. */
+function providerHeader(theme: ProfileCardsTheme, name: string, rest: Array<string | undefined>, maxWidth: number): string {
+	const header = truncateToWidth([name, ...rest].filter(Boolean).join(" · "), maxWidth, "…");
+	const nameEnd = Math.min(name.length, header.length);
+	return theme.fg("accent", header.slice(0, nameEnd)) + (header.length > nameEnd ? theme.fg("muted", header.slice(nameEnd)) : "");
+}
+
 /**
  * Local account quotas: a provider header ("Antigravity · partial · just now", "% left" on the right)
  * with the provider name accented, then each account's name with its windows indented below.
@@ -71,10 +78,9 @@ function localQuotaRows(usage: ProviderUsage, now: number, theme: ProfileCardsTh
 	if (separated) out.push(renderPanelRow(width, theme.fg("borderMuted", "─".repeat(room))));
 	const plan = usage.plan?.replace(/^real(?: · )?/, "");
 	const name = usage.provider.replace(/^Local /, "");
-	const header = truncateToWidth([name, plan, updatedAgo(usage.fetchedAt, now).replace(/^updated /, "")].filter(Boolean).join(" · "), Math.max(1, room - 7), "…");
-	const nameEnd = Math.min(name.length, header.length);
+	const header = providerHeader(theme, name, [plan, updatedAgo(usage.fetchedAt, now).replace(/^updated /, "")], Math.max(1, room - 7));
 	const legend = "% left";
-	out.push(renderPanelRow(width, theme.fg("accent", header.slice(0, nameEnd)) + (header.length > nameEnd ? theme.fg("muted", header.slice(nameEnd)) : ""), theme.fg("muted", legend)));
+	out.push(renderPanelRow(width, header, theme.fg("muted", legend)));
 	const windows = usage.limits.flatMap(limit => limit.windows.filter(window => Number.isFinite(window.usedPercent)));
 	const windowRoom = Math.max(0, width - LOCAL_WINDOW_INDENT);
 	const resetWidth = Math.max(0, ...windows.map(window => visibleWidth(compactReset(window.resetAt, now))));
@@ -169,9 +175,12 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	const scoped = snapshot.routing.length
 		? (snapshot.quotas ?? []).filter(usage => routed.has(usage.provider))
 		: snapshot.quotas ?? [];
+	// Providers drawn so far: a thin rule goes before every provider block but the first.
+	let providerCount = 0;
 	const appendQuota = (usage: NonNullable<ProfileCardsSnapshot["previewQuota"]>, now: number, age?: string, routedModels?: ReadonlySet<string>) => {
 		const room = Math.max(0, width - PANEL_ROW_INDENT);
-		quotaBody.push(renderPanelRow(width, theme.fg("text", truncateToWidth([usage.provider, usage.plan, age].filter(Boolean).join(" · "), room, "…"))));
+		if (providerCount++ > 0) quotaBody.push(renderPanelRow(width, theme.fg("borderMuted", "─".repeat(room))));
+		quotaBody.push(renderPanelRow(width, providerHeader(theme, usage.provider, [usage.plan, age], room)));
 		const limits = groupUsageLimits(usage.limits);
 		const matched = routedModels ? limits.filter(limit => routedModels.has(limit.name)) : [];
 		// Referenced provider whose named models match some rows: show just those
@@ -216,7 +225,7 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	}
 	if (snapshot.previewQuota) appendQuota(snapshot.previewQuota, snapshot.now ?? 0);
 	const locals = [snapshot.localCodexQuota, snapshot.localAntigravityQuota].filter((local): local is ProviderUsage => Boolean(local));
-	locals.forEach((local, index) => quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge, index > 0)));
+	locals.forEach(local => quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge, providerCount++ > 0)));
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {
 			const arrow = ` ${LINK} `;

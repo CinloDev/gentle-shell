@@ -31,7 +31,7 @@ pelusa
   week ▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  12% 1d 16h
 ```
 
-The provider name (`Codex`, `Antigravity`) is painted in the theme's accent color, and a thin rule separates one provider from the next. The window label (`5h`, `week`) sits right next to its bar, and the bar fills the rest of the row. The bar and percent show what is **left**: a full bar means plenty of quota. The percent turns yellow at 20% left or less and red at 5% or less. The reset time sits on the right edge. The account name is shown only on screen; it is not logged or saved. An account whose email part is not a plain short name is shown by position (`#2`) instead.
+Every provider name in QUOTAS (`opencode-go`, `Codex`, `Antigravity`, and so on) is painted in the theme's accent color with the rest of its header muted, and a thin rule separates one provider from the next. The window label (`5h`, `week`) sits right next to its bar, and the bar fills the rest of the row. The bar and percent show what is **left**: a full bar means plenty of quota. The percent turns yellow at 20% left or less and red at 5% or less. The reset time sits on the right edge. The account name is shown only on screen; it is not logged or saved. An account whose email part is not a plain short name is shown by position (`#2`) instead.
 
 **Only models in use in this session.** The refresh starts with the live orchestrator (**MODEL**) and explicit agent routes in the active profile. Unused catalog entries and fallback models do not count. No local model in scope means no management request. Switching to a different set of local models hides the old rows; run `/local-quotas-refresh` again for the new scope.
 

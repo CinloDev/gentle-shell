@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import test from "node:test";
 import { paintGauge } from "../lib/shell-gauge.ts";
+import { parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
 import { parseCodexUsage, parseNanQuota } from "../lib/shell-usage.ts";
 import { stripAnsi } from "../lib/terminal-theme.ts";
 import { buildProfileCards, profileCardGroups, renderProfileCards, type ProfileCardId, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
@@ -100,7 +101,8 @@ test("PROFILE quotas align responsive gauges and preserve percentages before res
 		if (cells < 2) cells = 2;
 		const nameWidth = Math.max(1, Math.min(desiredName, room - cells - fixed - (showReset ? resetWidth : 0)));
 		const fitted = (text: string) => `  ${text}${" ".repeat(width - 2 - visibleWidth(text))}`;
-		assert.equal(body[0], fitted(paint.fg("text", truncateToWidth("nan · Pro · updated 1m ago", width - 2, "…"))));
+		const header = truncateToWidth("nan · Pro · updated 1m ago", width - 2, "…");
+		assert.equal(body[0], fitted(paint.fg("accent", header.slice(0, 3)) + (header.length > 3 ? paint.fg("muted", header.slice(3)) : "")));
 		for (const [index, name, percent] of [[1, "模型-long", 0], [2, "模型-long week", 100]] as const) {
 			const label = truncateToWidth(name, nameWidth, "…");
 			const expected = `${paint.fg("muted", label + " ".repeat(nameWidth - visibleWidth(label)))} ${paintGauge(percent, paint, cells)} ${paint.fg("text", `${percent}%`.padStart(4))}${index === 1 && suffix ? paint.fg("muted", suffix) : ""}`;
@@ -345,4 +347,28 @@ test("PROFILE quotas leave the Go shared-allowance rows unchanged", () => {
 	const text = plain(renderProfileCards({ routing: [], quotas, now }, theme, 70)).join("\n");
 	assert.match(text, /Shared 5h\s+[▰▱]+\s+0%/);
 	assert.doesNotMatch(text, /, |· gpt|· claude/);
+});
+
+test("every QUOTAS provider header is accent over muted, with one thin rule between providers and none above the first", () => {
+	const sgr: Record<string, number> = { accent: 32, text: 37, muted: 90, borderMuted: 34 };
+	const roles = { fg: (role: string, text: string) => `\x1b[${sgr[role] ?? 39}m${text}\x1b[39m` };
+	const now = 1_000_000;
+	const opencode = { provider: "opencode-go", plan: "Go", fetchedAt: now, limits: [{ name: "Shared", limitReached: false, windows: [{ label: "5h", usedPercent: 10, windowSeconds: 18_000, resetAt: null }] }] };
+	const localCodexQuota = parseLocalCodexDisplay({ fetchedAt: now, partial: false, accounts: [{ name: "team.01", fiveHour: { usedPercent: 81, resetAt: null } }] })!;
+	const rule = /─{58}/g;
+	const both = buildProfileCards({ routing: [], quotas: [opencode], now, localCodexQuota }, roles, 60).rows.join("\n");
+	assert.match(both, /\x1b\[32mopencode-go\x1b\[39m\x1b\[90m · Go · updated just now\x1b\[39m/, "name accented, plan and age muted");
+	assert.match(both, /\x1b\[32mCodex\x1b\[39m\x1b\[90m · just now/);
+	assert.equal((both.match(rule) ?? []).length, 1, "exactly one rule between the two providers");
+	assert.match(both, /\x1b\[34m─{58}/, "the rule uses the muted border tone");
+	assert.match(both, /opencode-go[\s\S]*Shared 5h[\s\S]*─{58}[\s\S]*Codex/, "the rule sits between them");
+	const single = buildProfileCards({ routing: [], quotas: [opencode], now }, roles, 60).rows.join("\n");
+	assert.doesNotMatch(single, /─{20}/, "a single provider has no rule");
+	assert.match(single, /\x1b\[32mopencode-go\x1b\[39m/);
+	const hint = buildProfileCards({ routing: [], now, localCodexQuota }, roles, 60).rows.join("\n");
+	assert.equal((hint.match(rule) ?? []).length, 0, "no rule above the first provider after a hint-free local start");
+	const hinted = buildProfileCards({ routing: [], now, quotas: [], localCodexQuota }, roles, 60).rows.join("\n");
+	assert.equal((hinted.match(rule) ?? []).length, 0, "the fetch hint is not a provider, so it adds no rule");
+	const two = buildProfileCards({ routing: [], quotas: [opencode, { ...opencode, provider: "openai-codex" }], now }, roles, 60).rows.join("\n");
+	assert.equal((two.match(rule) ?? []).length, 1, "ordinary providers are separated too");
 });
