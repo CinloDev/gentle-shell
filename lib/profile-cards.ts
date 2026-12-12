@@ -11,9 +11,6 @@ import type { Density } from "./visual-customization-policy.ts";
 // module only paints it. No filesystem, network or Git work ever happens here,
 // matching the bound readers the rest of the rail depends on.
 
-/** Local development request: a null signal, never a reading or configuration. */
-export const LOCAL_QUOTA_PREVIEW_REQUEST = "gentle-pi:local-quota-preview/v1";
-
 export type ProfileCardsSnapshot = {
 	/** The active profile's display label ("name (session)") with its tier, when one is active. */
 	profile?: { label: string; tier?: string };
@@ -24,7 +21,6 @@ export type ProfileCardsSnapshot = {
 	/** All cached providers, without assuming a provider identifies a profile. */
 	quotas?: readonly ProviderUsage[];
 	/** Display-only sample; never scoped to the profile or treated as a fetched reading. */
-	previewQuota?: Pick<ProviderUsage, "provider" | "plan" | "limits">;
 	/** Anonymous real local Codex reading; never routed or placed in the live usage store. */
 	localCodexQuota?: ProviderUsage;
 	localAntigravityQuota?: ProviderUsage;
@@ -194,7 +190,7 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 		: snapshot.quotas ?? [];
 	// Providers drawn so far: a thin rule goes before every provider block but the first.
 	let providerCount = 0;
-	const appendQuota = (usage: NonNullable<ProfileCardsSnapshot["previewQuota"]>, now: number, age?: string, routedModels?: ReadonlySet<string>) => {
+	const appendQuota = (usage: Pick<ProviderUsage, "provider" | "plan" | "limits">, now: number, age?: string, routedModels?: ReadonlySet<string>) => {
 		const limits = groupUsageLimits(usage.limits);
 		const matched = routedModels ? limits.filter(limit => routedModels.has(limit.name)) : [];
 		// Referenced provider whose named models match some rows: show just those
@@ -218,7 +214,6 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	if (quotaHint) {
 		quotaBody.push(renderPanelRow(width, theme.fg("muted", snapshot.quotas?.length ? "No cached quotas match this profile's routing" : "Run /gentle:usage to fetch")));
 	}
-	if (snapshot.previewQuota) appendQuota(snapshot.previewQuota, snapshot.now ?? 0);
 	const locals = [snapshot.localCodexQuota, snapshot.localAntigravityQuota].filter((local): local is ProviderUsage => Boolean(local));
 	locals.forEach(local => quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge, providerCount++ > 0)));
 	const routingBody: string[] = snapshot.routing.length
