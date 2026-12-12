@@ -20,7 +20,7 @@ export type LocalCodexTransport = (url: URL, options: RequestOptions, body?: str
 type RefreshResult = { status: "key-required" } | { status: "unavailable" } | { status: "success"; reading: LocalCodexQuotaReading };
 type ReadResult = Exclude<RefreshResult, { status: "key-required" }>;
 /** Credentials to read, keyed by auth_index; absent means every eligible credential. */
-export type LocalCredentialFilter = ReadonlyMap<string, { groups?: ReadonlySet<string> }>;
+export type LocalCredentialFilter = ReadonlyMap<string, { groups?: ReadonlySet<string>; name?: string }>;
 
 // Unlike fetch with a process-wide dispatcher, this goes directly to loopback.
 // A fresh, non-shared agent does not use a global proxy, and node:http never follows redirects.
@@ -148,7 +148,7 @@ export async function readLocalCodexQuota(files: readonly unknown[], key: string
 		const body = JSON.stringify({ auth_index, method: "GET", url: CODEX_USAGE_URL, header });
 		const wrapper = await managementJson(API_CALL, key, transport, body);
 		const result = readingFromRelay(wrapper, now());
-		const name = localAccountName(entry);
+		const name = filter?.get(auth_index)?.name ?? localAccountName(entry);
 		if (result) accounts.push(name ? { name, ...result.account } : result.account);
 		if (!result || result.partial) partial = true;
 	}

@@ -58,6 +58,42 @@ test("readers name each account from its email and read only what the filter sel
 	assert.deepEqual(unnamed.status === "success" && unnamed.reading.accounts, [{ gemini: { fiveHour: { usedPercent: 50, resetAt: null } }, claudeGpt: { fiveHour: { usedPercent: 75, resetAt: null } } }], "an unusable name is left out, never displayed");
 });
 
+// Accounts are shown by their single EasyCLIProxyAPI model prefix; otherwise by the email part.
+test("the filter carries each account's single model prefix and readers show it instead of the email part", async () => {
+	const requests: string[] = [];
+	const models: Record<string, string[]> = {
+		"antigravity-pelusapeiro@example.test.json": ["gemini-4-hydrogen", "pelusa/gemini-4-hydrogen", "pelusa/gemini-4-helium"],
+		"codex-gastonpeiro45@example.test.json": ["gpt-6.2-sol", "gpt-team-01/gpt-6.2-sol"],
+		"codex-two@example.test.json": ["a/gpt-6.2-sol", "b/gpt-6.2-sol"],
+		"codex-bare@example.test.json": ["gpt-6.2-sol"],
+		"codex-bad@example.test.json": ["has space/gpt-6.2-sol"],
+	};
+	const transport: LocalCodexTransport = async (url, options, body) => {
+		if (url.pathname.endsWith("/models")) {
+			requests.push(url.searchParams.get("name")!);
+			return reply({ models: models[url.searchParams.get("name")!].map(id => ({ id })) });
+		}
+		assert.equal(options.method, "POST");
+		const relay = JSON.parse(body!);
+		return reply(relay.url.includes("usage") ? { status_code: 200, body: JSON.stringify({ rate_limit: { primary_window: { limit_window_seconds: 18_000, used_percent: 10 } } }) }
+			: { status_code: 200, body: JSON.stringify({ groups: [{ displayName: "Gemini Models", buckets: [{ window: "5h", remainingFraction: 0.5 }] }] }) });
+	};
+	const files = [
+		ag("ag-a", "pelusapeiro@example.test"), codex("cx-a", "gastonpeiro45@example.test"), codex("cx-two", "two@example.test"),
+		codex("cx-bare", "bare@example.test"), codex("cx-bad", "bad@example.test"),
+	];
+	const piModels = ["pelusa/gemini-4-hydrogen", "gpt-team-01/gpt-6.2-sol", "a/gpt-6.2-sol", "gpt-6.2-sol", "has space/gpt-6.2-sol"];
+	const { filter } = await configuredCredentialFilter(files, "fixture-key", transport, piModels);
+	assert.equal(requests.length, 5, "one models lookup per credential, none extra");
+	assert.ok(!filter.has("cx-bare"), "an account with only unprefixed ids stays unverified");
+	assert.deepEqual([...filter].map(([index, entry]) => [index, entry.name]), [["ag-a", "pelusa"], ["cx-a", "gpt-team-01"], ["cx-two", undefined], ["cx-bad", undefined]]);
+	const antigravity = await readLocalAntigravityQuota(files, "fixture-key", transport, () => now, filter);
+	const codexResult = await readLocalCodexQuota(files, "fixture-key", transport, () => now, filter);
+	assert.deepEqual(antigravity.status === "success" && antigravity.reading.accounts.map(account => account.name), ["pelusa"]);
+	assert.deepEqual(codexResult.status === "success" && codexResult.reading.accounts.map(account => account.name), ["gpt-team-01", "two", "bad"], "two prefixes and an unusable prefix fall back to the email part");
+	for (const name of ["gpt-team-01", "gpt-cilon", "dev02", "cinlostore"]) assert.ok(parseLocalCodexDisplay({ fetchedAt: now, partial: false, accounts: [{ name, week: { usedPercent: 1, resetAt: null } }] }), name);
+});
+
 // S1: only quota groups and accounts with a model in Pi's local provider are shown.
 test("the model filter keeps credentials whose model prefix Pi uses, with only the used groups", async () => {
 	const requests: string[] = [];

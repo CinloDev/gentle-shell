@@ -86,7 +86,7 @@ export async function readLocalAntigravityQuota(files: readonly unknown[], key: 
 		if (seen.has(auth_index) || (filter && !filter.has(auth_index))) continue;
 		if (targets.length >= MAX_LOCAL_ANTIGRAVITY_ACCOUNTS) { partial = true; break; }
 		seen.add(auth_index);
-		targets.push({ auth_index, project, name: localAccountName(entry) });
+		targets.push({ auth_index, project, name: filter?.get(auth_index)?.name ?? localAccountName(entry) });
 	}
 	if (!targets.length) return { status: "unavailable" };
 	// Independent accounts are read concurrently; each request has its own timeout and size cap.

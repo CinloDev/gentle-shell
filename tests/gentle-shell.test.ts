@@ -1113,7 +1113,8 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		localMode = "healthy";
 		await refresh.handler("", ctx);
 		const healthy = profile();
-		assert.match(healthy, /Codex · just now\s+% left[\s\S]*#1\s+5h\s+[▰▱]+\s+18%[\s\S]*#2\s+5h\s+[▰▱]+\s+18%/);
+		// Both fixture credentials expose the single model prefix `fixture`, so both are headed by it.
+		assert.match(healthy, /Codex · just now\s+% left[\s\S]*fixture\s+5h\s+[▰▱]+\s+18%[\s\S]*fixture\s+5h\s+[▰▱]+\s+18%/);
 		assert.doesNotMatch(healthy, /partial|\b1%/, "a successful refresh at the same clock time replaces the partial display");
 		assert.equal(healthy.split("ROUTING")[1].trimEnd(), ecpaBefore.split("ROUTING")[1].trimEnd());
 		localMode = "unavailable";
