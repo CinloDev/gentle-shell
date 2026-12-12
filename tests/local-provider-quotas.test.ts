@@ -84,7 +84,7 @@ test("refresh is explicit, uses only the launch key, and does not accept command
 		["/v8/management/credentials/models", { authorization: "Bearer fixture-key", accept: "application/json" }],
 		["/v8/management/requests/api-call", { authorization: "Bearer fixture-key", accept: "application/json", "content-type": "application/json" }],
 	]);
-	assert.deepEqual(events.slice(1), [["gentle-pi:local-provider-quotas/v1", { scope: JSON.stringify(["local-quotas-fixture", "fixture/model"]), codex: { fetchedAt: now, partial: false, accounts: [{ fiveHour: { usedPercent: 67, resetAt: null } }] }, antigravity: null }]]);
+	assert.deepEqual(events.slice(1), [["gentle-pi:local-provider-quotas/v1", { scope: JSON.stringify(["local-quotas-fixture", "fixture/model"]), codex: { fetchedAt: now, partial: false, accounts: [{ name: "fixture", fiveHour: { usedPercent: 67, resetAt: null } }] }, antigravity: null }]]);
 	assert.deepEqual(notices[2], ["Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account.", "info"]);
 });
 
@@ -115,8 +115,8 @@ test("one refresh lists credentials once and publishes one Codex and Antigravity
 	assert.deepEqual(requests, ["list", "fixture-codex", "fixture-ag-1", "fixture-ag-2", "fixture-codex", "fixture-ag-1", "fixture-ag-2"]);
 	assert.deepEqual(events.slice(1), [["gentle-pi:local-provider-quotas/v1", {
 		scope: JSON.stringify([sessionId, "fixture/gemini", "fixture/model"]),
-		codex: { fetchedAt: now, partial: false, accounts: [{ week: { usedPercent: 12, resetAt: null } }] },
-		antigravity: { fetchedAt: now, partial: true, accounts: [{ gemini: { week: { usedPercent: 60, resetAt: null } } }] },
+		codex: { fetchedAt: now, partial: false, accounts: [{ name: "fixture", week: { usedPercent: 12, resetAt: null } }] },
+		antigravity: { fetchedAt: now, partial: true, accounts: [{ name: "fixture", gemini: { week: { usedPercent: 60, resetAt: null } } }] },
 	}]]);
 	assert.deepEqual(notices, [["Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account, Antigravity 1 account (partial: some readings were omitted).", "info"]]);
 });

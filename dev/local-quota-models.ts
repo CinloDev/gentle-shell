@@ -1,4 +1,5 @@
 import type { AntigravityGroup } from "../lib/local-antigravity-quota-display.ts";
+import { isLocalAccountName } from "../lib/local-codex-quota-display.ts";
 import { localCredentialModels, validId, type LocalCodexTransport, type LocalCredentialFilter } from "./local-codex-quota-client.ts";
 
 const PROVIDERS = new Set(["codex", "antigravity"]);
@@ -21,9 +22,16 @@ function piUses(piModels: readonly string[], model: string): boolean {
 	return piModels.some(id => id === model || id.startsWith(`${model}-`));
 }
 
+/** The credential's one model prefix (`<prefix>/<model>`), when it has exactly one distinct and displayable prefix. */
+function singlePrefix(models: readonly string[]): string | undefined {
+	const prefixes = new Set(models.filter(model => model.includes("/")).map(model => model.slice(0, model.indexOf("/"))));
+	const [only] = prefixes;
+	return prefixes.size === 1 && isLocalAccountName(only) ? only : undefined;
+}
+
 /** Only verified credential aliases and quota groups may appear for the active models. */
 export async function configuredCredentialFilter(files: readonly unknown[], key: string, transport: LocalCodexTransport | undefined, piModels: readonly string[]): Promise<{ filter: LocalCredentialFilter; partial: boolean }> {
-	const filter = new Map<string, { groups?: ReadonlySet<string> }>();
+	const filter = new Map<string, { groups?: ReadonlySet<string>; name?: string }>();
 	let partial = false;
 	if (!piModels.length) return { filter, partial };
 	const candidates: Array<{ auth_index: string; provider: string; name: unknown }> = [];
@@ -39,11 +47,13 @@ export async function configuredCredentialFilter(files: readonly unknown[], key:
 		if (!models) { partial = true; return; }
 		const used = models.filter(model => model.includes("/") && piUses(piModels, model));
 		if (!used.length) return;
-		if (candidate.provider !== "antigravity") { filter.set(candidate.auth_index, {}); return; }
+		const name = singlePrefix(models);
+		const named = name ? { name } : {};
+		if (candidate.provider !== "antigravity") { filter.set(candidate.auth_index, named); return; }
 		const families = used.map(modelGroup);
 		if (families.includes(undefined)) partial = true;
 		const groups = new Set<string>(families.filter((group): group is AntigravityGroup => group !== undefined));
-		if (groups.size) filter.set(candidate.auth_index, { groups });
+		if (groups.size) filter.set(candidate.auth_index, { groups, ...named });
 	});
 	return { filter, partial };
 }
