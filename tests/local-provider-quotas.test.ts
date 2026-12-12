@@ -39,16 +39,10 @@ async function installPreview(overrides?: { readKey?: () => string | undefined; 
 	return { commands, events, go: go! };
 }
 
-test("the local quota preview command requests only a display fixture and confirms it is sample data", async () => {
+test("the sample-data preview command is not registered; only refresh is", async () => {
 	const { commands, events } = await installPreview();
-	assert.deepEqual([...commands.keys()], ["local-quotas-preview", "local-quotas-refresh"]);
-	const command = commands.get("local-quotas-preview")!;
-	assert.match(command.description ?? "", /CPAMC sample data.*PROFILE/);
-	const notices: string[][] = [];
-	const ctx = { hasUI: true, ui: { notify: (...args: string[]) => notices.push(args) } } as unknown as Parameters<Command["handler"]>[1];
-	await command.handler("", ctx);
-	assert.deepEqual(events.slice(1), [["gentle-pi:local-quota-preview/v1", null]], "no quota payload or live source registration");
-	assert.deepEqual(notices, [["Showing CPAMC sample data in PROFILE → QUOTAS. These are not account quotas.", "info"]]);
+	assert.deepEqual([...commands.keys()], ["local-quotas-refresh"]);
+	assert.equal(events.length, 1, "only the OpenCode Go usage source was published");
 });
 
 test("refresh is explicit, uses only the launch key, and does not accept command arguments", async () => {

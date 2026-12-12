@@ -79,36 +79,38 @@ test("profile cards paint the active profile, model/context and routing rows", (
 	assert.match(text, /worker → anthropic\/sonnet/);
 });
 
-test("PROFILE quotas align responsive gauges and preserve percentages before reset suffixes", () => {
+test("PROFILE quotas align responsive left-style gauges and preserve percentages before reset columns", () => {
 	const now = 1_788_600_000_000;
 	for (const colored of [false, true]) for (const width of [16, 20, 30, 50, 70]) {
 		const paint = colored ? { fg: (_role: string, text: string) => `\x1b[36m${text}\x1b[39m` } : theme;
 		const snapshot: ProfileCardsSnapshot = { routing: [], now, quotas: [{ provider: "nan", plan: "Pro", fetchedAt: now - 60000, limits: [
-			{ name: "模型-long", limitReached: false, windows: [{ label: "", usedPercent: 0, windowSeconds: null, resetAt: now + 3600000 }, { label: "week", usedPercent: 100, windowSeconds: null, resetAt: null }] },
+			{ name: "模型-long", limitReached: false, windows: [{ label: "5h", usedPercent: 0, windowSeconds: null, resetAt: now + 3600000 }, { label: "week", usedPercent: 100, windowSeconds: null, resetAt: null }] },
 			{ name: "bad", limitReached: false, windows: [{ label: "", usedPercent: NaN, windowSeconds: null, resetAt: null }, { label: "", usedPercent: Infinity, windowSeconds: null, resetAt: null }] },
 		] }] };
 		const frame = buildProfileCards(snapshot, paint, width, "compact");
 		const body = frame.rows.slice(frame.groups[2].start + 1, frame.groups[2].end);
-		const suffix = width >= 50 ? " · 1h 0m" : "";
 		const room = width - 2;
-		const names = ["模型-long", "模型-long week"];
-		const desiredName = Math.min(Math.floor(room / 2), Math.max(...names.map(name => visibleWidth(name))));
-		const fixed = 6;
-		const resetWidth = width >= 50 ? " · 1h 0m".length : 0;
-		let showReset = width >= 50;
-		let cells = Math.min(16, room - desiredName - fixed - (showReset ? resetWidth : 0));
-		if (cells < 4 && showReset) { showReset = false; cells = Math.min(16, room - desiredName - fixed); }
-		if (cells < 2) cells = 2;
-		const nameWidth = Math.max(1, Math.min(desiredName, room - cells - fixed - (showReset ? resetWidth : 0)));
-		const fitted = (text: string) => `  ${text}${" ".repeat(width - 2 - visibleWidth(text))}`;
-		const header = truncateToWidth("nan · Pro · updated 1m ago", width - 2, "…");
-		assert.equal(body[0], fitted(paint.fg("accent", header.slice(0, 3)) + (header.length > 3 ? paint.fg("muted", header.slice(3)) : "")));
-		for (const [index, name, percent] of [[1, "模型-long", 0], [2, "模型-long week", 100]] as const) {
+		const windowRoom = width - 4;
+		const resetWidth = "1h 0m".length;
+		let resetColumn = resetWidth + 1;
+		const desiredName = "week".length;
+		let cells = windowRoom - (6 + resetColumn) - desiredName;
+		if (cells < 4) { resetColumn = 0; cells = windowRoom - 6 - desiredName; }
+		cells = Math.max(2, cells);
+		const nameWidth = Math.max(1, windowRoom - (6 + resetColumn) - cells);
+		const fitted = (text: string, right = "") => `  ${text}${" ".repeat(Math.max(0, width - 2 - visibleWidth(text) - visibleWidth(right)))}${right}`;
+		const header = truncateToWidth("nan · Pro · updated 1m ago", Math.max(1, room - 7), "…");
+		assert.equal(body[0], fitted(paint.fg("accent", header.slice(0, 3)) + (header.length > 3 ? paint.fg("muted", header.slice(3)) : ""), paint.fg("muted", "% left")));
+		assert.equal(body[1], fitted(paint.fg("text", truncateToWidth("模型-long", room, "…"))));
+		for (const [index, name, used, reset] of [[2, "5h", 0, "1h 0m"], [3, "week", 100, ""]] as const) {
+			const left = 100 - used;
 			const label = truncateToWidth(name, nameWidth, "…");
-			const expected = `${paint.fg("muted", label + " ".repeat(nameWidth - visibleWidth(label)))} ${paintGauge(percent, paint, cells)} ${paint.fg("text", `${percent}%`.padStart(4))}${index === 1 && suffix ? paint.fg("muted", suffix) : ""}`;
-			assert.equal(body[index], fitted(expected), `width ${width}, row ${index}`);
+			const tone = left <= 5 ? "error" : left <= 20 ? "warning" : "accent";
+			const resetText = resetColumn ? paint.fg("muted", ` ${reset.padStart(resetWidth)}`) : "";
+			const content = `${paint.fg("muted", label + " ".repeat(nameWidth - visibleWidth(label)))} ${paintGauge(left, paint, cells, undefined, tone)}${paint.fg(tone === "accent" ? "text" : tone, ` ${`${left}%`.padStart(4)}`)}${resetText}`;
+			assert.equal(body[index], `    ${content}${" ".repeat(Math.max(0, width - 4 - visibleWidth(content)))}`, `width ${width}, row ${index}`);
 		}
-		assert.equal(body.length, 3, "nonfinite windows have no rows");
+		assert.equal(body.length, 4, "nonfinite windows have no rows");
 		assert.ok(frame.rows.every(row => visibleWidth(row) <= width));
 		const custom = buildProfileCards({ ...snapshot, gauge: { filled: "#", emptyGlyph: ".", ok: "accent" } }, paint, width, "compact");
 		assert.match(plain(custom.rows).join("\n"), /\.{2,}|#{2,}/);
@@ -125,7 +127,7 @@ test("PROFILE quotas render only providers and models the profile routing names"
 	const referenced: ProfileCardsSnapshot = { routing: [{ role: "worker", model: "nan/glm5" }], quotas: [nan, codex], now };
 	const text = plain(renderProfileCards(referenced, theme, 70)).join("\n");
 	assert.match(text, /nan · Pro/);
-	assert.match(text, /glm5\s+[▰▱]+\s+20%/);
+	assert.match(text, /glm5\s+[▰▱]+\s+80%/);
 	assert.doesNotMatch(text, /deepseek-v4-flash/);
 	assert.doesNotMatch(text, /openai-codex/);
 	const unmatched = plain(renderProfileCards({ routing: [{ role: "worker", model: "nan/absent-model" }], quotas: [nan], now }, theme, 70)).join("\n");
@@ -256,11 +258,11 @@ test("PROFILE quotas render normalized cached providers, caps and resets without
 	const snapshot: ProfileCardsSnapshot = { routing: [], quotas: [codex, nan], now };
 	const text = plain(renderProfileCards(snapshot, theme, 70)).join("\n");
 	assert.match(text, /openai-codex · Plus/);
-	assert.match(text, /codex 5h\s+[▰▱]+\s+25% · 1h 0m/);
-	assert.match(text, /codex week\s+[▰▱]+\s+80%/);
-	assert.match(text, /nan[\s\S]*glm5\.3\s+[▰▱]+\s+20% · 1d 0h/);
+	assert.match(text, /codex\s+5h\s+[▰▱]+\s+75% 1h 0m/);
+	assert.match(text, /week\s+[▰▱]+\s+20%/);
+	assert.match(text, /nan[\s\S]*glm5\.3\s+[▰▱]+\s+80%\s+1d 0h/);
 	assert.doesNotMatch(text, /Run \/gentle:usage/);
-	assert.match(plain(renderProfileCards({ ...snapshot, now: now + 172800000 }, theme, 70)).join("\n"), /25% · now/, "stale cache stays visible");
+	assert.match(plain(renderProfileCards({ ...snapshot, now: now + 172800000 }, theme, 70)).join("\n"), /75%\s+now/, "stale cache stays visible");
 	codex.limits[0].windows[0].usedPercent = Number.NaN;
 	codex.limits[0].windows[1].usedPercent = Number.POSITIVE_INFINITY;
 	for (const width of [16, 20, 30, 70]) {
@@ -328,8 +330,8 @@ test("PROFILE quotas paint a validated per-window models binding as secondary te
 		{ name: "Antigravity", limitReached: false, windows: [{ label: "window", usedPercent: 20, windowSeconds: 0, resetAt: null }] },
 	] }];
 	const text = plain(renderProfileCards({ routing: [], quotas, now }, theme, 70)).join("\n");
-	assert.match(text, /Codex 5h[\s\S]*10%[\s\S]*gpt-5\.5, codex-mini/);
-	assert.match(text, /Antigravity window\s+[▰▱]+\s+20%(?!.*gpt-5\.5)/);
+	assert.match(text, /Codex\s+5h\s+[▰▱]+\s+90%[\s\S]*↳ gpt-5\.5, codex-mini/);
+	assert.match(text, /window\s+[▰▱]+\s+80%(?!.*gpt-5\.5)/);
 });
 
 test("PROFILE quotas without a models binding render exactly as today", () => {
@@ -341,11 +343,11 @@ test("PROFILE quotas without a models binding render exactly as today", () => {
 	assert.doesNotMatch(bare, /gpt-|, /);
 });
 
-test("PROFILE quotas leave the Go shared-allowance rows unchanged", () => {
+test("PROFILE quotas show the Go shared allowance as what is left", () => {
 	const now = 1_788_600_000_000;
 	const quotas = [{ provider: "opencode-go", plan: undefined, fetchedAt: now, limits: [{ name: "Shared", limitReached: false, windows: [{ label: "5h", usedPercent: 0, windowSeconds: 18_000, resetAt: now + 3_600_000 }] }] }];
 	const text = plain(renderProfileCards({ routing: [], quotas, now }, theme, 70)).join("\n");
-	assert.match(text, /Shared 5h\s+[▰▱]+\s+0%/);
+	assert.match(text, /Shared\s+5h\s+[▰▱]+\s+100%\s+1h 0m/);
 	assert.doesNotMatch(text, /, |· gpt|· claude/);
 });
 
@@ -361,7 +363,7 @@ test("every QUOTAS provider header is accent over muted, with one thin rule betw
 	assert.match(both, /\x1b\[32mCodex\x1b\[39m\x1b\[90m · just now/);
 	assert.equal((both.match(rule) ?? []).length, 1, "exactly one rule between the two providers");
 	assert.match(both, /\x1b\[34m─{58}/, "the rule uses the muted border tone");
-	assert.match(both, /opencode-go[\s\S]*Shared 5h[\s\S]*─{58}[\s\S]*Codex/, "the rule sits between them");
+	assert.match(both, /opencode-go[\s\S]*Shared[\s\S]*5h[\s\S]*─{58}[\s\S]*Codex/, "the rule sits between them");
 	const single = buildProfileCards({ routing: [], quotas: [opencode], now }, roles, 60).rows.join("\n");
 	assert.doesNotMatch(single, /─{20}/, "a single provider has no rule");
 	assert.match(single, /\x1b\[32mopencode-go\x1b\[39m/);
@@ -371,4 +373,38 @@ test("every QUOTAS provider header is accent over muted, with one thin rule betw
 	assert.equal((hinted.match(rule) ?? []).length, 0, "the fetch hint is not a provider, so it adds no rule");
 	const two = buildProfileCards({ routing: [], quotas: [opencode, { ...opencode, provider: "openai-codex" }], now }, roles, 60).rows.join("\n");
 	assert.equal((two.match(rule) ?? []).length, 1, "ordinary providers are separated too");
+});
+
+test("PROFILE ordinary providers use the local left style: legend, group row, indented windows, full-width bars", () => {
+	const now = 1_788_600_000_000;
+	const windows = [{ label: "5h", usedPercent: 0, windowSeconds: 18_000, resetAt: null }, { label: "week", usedPercent: 5, windowSeconds: null, resetAt: null, models: ["model-a", "model-b"] }, { label: "month", usedPercent: 3, windowSeconds: null, resetAt: null }];
+	const go = { provider: "opencode-go", plan: undefined, fetchedAt: now - 600_000, limits: [{ name: "Shared", limitReached: false, windows }] };
+	const other = { provider: "other", plan: "X", fetchedAt: now, limits: [{ name: "hidden-model", limitReached: false, windows: [{ label: "5h", usedPercent: 50, windowSeconds: null, resetAt: null }] }, { name: "shown-model", limitReached: false, windows: [{ label: "", usedPercent: 40, windowSeconds: null, resetAt: null }] }] };
+	const rows = plain(renderProfileCards({ routing: [], quotas: [go], now }, theme, 42));
+	const start = rows.findIndex(row => row.includes("opencode-go"));
+	assert.equal(rows[start], `  opencode-go · updated 10m ago${" ".repeat(42 - 2 - "opencode-go · updated 10m ago".length - "% left".length)}% left`);
+	assert.equal(rows[start + 1].trimEnd(), "  Shared");
+	const [five, week, models, month] = rows.slice(start + 2, start + 6);
+	assert.match(five, /^ {4}5h {4}▰{27} 100%\s*$/);
+	assert.match(week, /^ {4}week {2}▰{26}▱  95%\s*$/);
+	assert.equal(models.trimEnd(), "    ↳ model-a, model-b", "the models line stays under its window, indented");
+	assert.match(month, /^ {4}month ▰{26}▱  97%\s*$/);
+	assert.ok(rows.every(row => visibleWidth(row) <= 42));
+	const routed = plain(renderProfileCards({ routing: [{ role: "w", model: "other/shown-model" }], quotas: [other], now }, theme, 42)).join("\n");
+	assert.match(routed, /shown-model[\s\S]*60%/);
+	assert.doesNotMatch(routed, /hidden-model/);
+});
+
+test("PROFILE quotas draw one group name row for consecutive limits of the same group", () => {
+	const usage = {
+		provider: "openai-codex", plan: "Plus", fetchedAt: 0, limits: [
+			{ name: "codex", limitReached: false, windows: [{ label: "5h", usedPercent: 62, windowSeconds: 18_000, resetAt: null }] },
+			{ name: "codex", limitReached: false, windows: [{ label: "week", usedPercent: 12, windowSeconds: 604_800, resetAt: null }] },
+		],
+	};
+	const rows = plain(buildProfileCards({ ...full, routing: [], quotas: [usage], now: 0 }, theme, 42, "comfortable", { collapsed: new Set() }).rows).map(row => row.trim());
+	const at = rows.indexOf("codex");
+	assert.equal(rows.filter(row => row === "codex").length, 1, "one codex row");
+	assert.match(rows[at + 1] ?? "", /^5h\s+▰+▱*\s+38%$/);
+	assert.match(rows[at + 2] ?? "", /^week\s+▰+▱*\s+88%$/);
 });

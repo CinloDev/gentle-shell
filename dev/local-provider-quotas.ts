@@ -1,5 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { LOCAL_QUOTA_PREVIEW_REQUEST } from "../lib/profile-cards.ts";
 import { gentlePiConfigHome } from "../lib/agent-home.ts";
 import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, localQuotaScope } from "../lib/local-quota-scope.ts";
 import { resolveSessionWorktree } from "../lib/session-worktree-registry.ts";
@@ -16,13 +15,6 @@ const accounts = (count: number) => `${count} account${count === 1 ? "" : "s"}`;
 export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: LocalQuotaDeps = {}): void {
 	installLocalOpenCodeGoUsage(pi);
 	const env = deps.env ?? process.env;
-	pi.registerCommand("local-quotas-preview", {
-		description: "Show CPAMC sample data in PROFILE → QUOTAS (not account quotas).",
-		handler: async (_args, ctx) => {
-			pi.events.emit(LOCAL_QUOTA_PREVIEW_REQUEST, null);
-			if (ctx.hasUI) ctx.ui.notify("Showing CPAMC sample data in PROFILE → QUOTAS. These are not account quotas.", "info");
-		},
-	});
 	let refreshing = false;
 	pi.registerCommand("local-quotas-refresh", {
 		description: "Refresh real local Codex and Antigravity (Gemini, Claude/GPT) quotas in PROFILE → QUOTAS for the active orchestrator and profile routes (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",

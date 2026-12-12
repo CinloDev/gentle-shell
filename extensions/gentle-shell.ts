@@ -158,7 +158,7 @@ import { UsageView } from "../lib/shell-usage-view.ts";
 import { releaseSidebarHover, setSidebarHover, sidebarHeader, sidebarPart, sidebarState, sidebarStatusBar, VISUAL_SETTINGS_CHANGED, type SidebarRail } from "../lib/shell-sidebar.ts";
 import { installSidebar, invalidateSidebar, narrowStatusOwner, SIDEBAR_BREAKPOINT, STATUS_OWNER } from "../lib/shell-sidebar-layout.ts";
 import { SidebarGitCards } from "../lib/git-cards.ts";
-import { buildProfileCards, LOCAL_QUOTA_PREVIEW_REQUEST, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
+import { buildProfileCards, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
 import { parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
 import { parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
 import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, localQuotaScope } from "../lib/local-quota-scope.ts";
@@ -2190,20 +2190,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 	// USAGE_SOURCE_EVENT subscription below.
 	const usageSources = new UsageSourceRegistry();
 	let renderHost: ShellRenderHost | undefined;
-	// Neither local display has an entry in the live usage store, source registry or routing policy.
-	let previewQuota: ProfileCardsSnapshot["previewQuota"];
-	const unsubscribeQuotaPreview = pi.events.on(LOCAL_QUOTA_PREVIEW_REQUEST, (payload: unknown) => {
-		if (payload !== null || previewQuota) return;
-		previewQuota = {
-			provider: "cpamc",
-			plan: "Demo (sample data)",
-			limits: [{ name: "Sample", limitReached: false, windows: [
-				{ label: "5h", usedPercent: 28, windowSeconds: 18_000, resetAt: null },
-				{ label: "week", usedPercent: 61, windowSeconds: 604_800, resetAt: null },
-			] }],
-		};
-		renderHost?.requestRender();
-	});
+	// The local display has no entry in the live usage store, source registry or routing policy.
 	let localQuotas: { scope: string; localCodexQuota?: ProviderUsage; localAntigravityQuota?: ProviderUsage } | undefined;
 	let localRouteIds: string[] = [];
 	const readLocalRoutes = (ctx: ExtensionContext) => localQuotaRouteIds({
@@ -3519,7 +3506,6 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				model: ctx.model ? { id: ctx.model.id, provider: ctx.model.provider ?? "", effort: footerModel().effort, contextPercent: footerModel().contextPercent ?? undefined, costTotal: footerModel().costTotal } : undefined,
 				routing: profileReader.routes(),
 				quotas: usage.all(),
-				previewQuota,
 				...visibleLocalQuotas(ctx),
 				now: deps.now(),
 			});
@@ -3536,7 +3522,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 					return [id, profileQuotaTimeKey(reading, now)];
 				};
 				const local = visibleLocalQuotas(ctx);
-				return [usage.all().map(readingKey), previewQuota !== undefined, local?.localCodexQuota && readingKey(local.localCodexQuota), local?.localAntigravityQuota && readingKey(local.localAntigravityQuota)];
+				return [usage.all().map(readingKey), local?.localCodexQuota && readingKey(local.localCodexQuota), local?.localAntigravityQuota && readingKey(local.localAntigravityQuota)];
 			};
 			const profileCollapsed = new Set<ProfileCardId>();
 			let profileHover: ProfileCardId | undefined;
@@ -4163,7 +4149,6 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		// fork, quit), so the factory-level subscription never needs to be restored.
 		unsubscribeReview();
 		unsubscribeJobs();
-		unsubscribeQuotaPreview();
 		unsubscribeLocalQuotas();
 		unsubscribeLocalQuotaBinding();
 		runningJobs = undefined;
