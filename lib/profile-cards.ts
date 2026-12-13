@@ -20,10 +20,10 @@ export type ProfileCardsSnapshot = {
 	routing: Array<{ role: string; model: string; effort?: string }>;
 	/** All cached providers, without assuming a provider identifies a profile. */
 	quotas?: readonly ProviderUsage[];
-	/** Display-only sample; never scoped to the profile or treated as a fetched reading. */
-	/** Anonymous real local Codex reading; never routed or placed in the live usage store. */
+	/** Display-only local readings; never routed or placed in the live usage store. */
 	localCodexQuota?: ProviderUsage;
 	localAntigravityQuota?: ProviderUsage;
+	localClaudeQuota?: ProviderUsage;
 	/** Host clock for the shared reset-label policy; no clock or polling here. */
 	now?: number;
 	/** Already-resolved host gauge styling; painting never reads theme files. */
@@ -214,7 +214,7 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	if (quotaHint) {
 		quotaBody.push(renderPanelRow(width, theme.fg("muted", snapshot.quotas?.length ? "No cached quotas match this profile's routing" : "Run /gentle:usage to fetch")));
 	}
-	const locals = [snapshot.localCodexQuota, snapshot.localAntigravityQuota].filter((local): local is ProviderUsage => Boolean(local));
+	const locals = [snapshot.localCodexQuota, snapshot.localAntigravityQuota, snapshot.localClaudeQuota].filter((local): local is ProviderUsage => Boolean(local));
 	locals.forEach(local => quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge, providerCount++ > 0)));
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {

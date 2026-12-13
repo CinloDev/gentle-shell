@@ -4,6 +4,7 @@ import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, lo
 import { resolveSessionWorktree } from "../lib/session-worktree-registry.ts";
 import { isUsableManagementKey, listLocalCredentials, readLocalCodexQuota, type LocalCodexTransport } from "./local-codex-quota-client.ts";
 import { readLocalAntigravityQuota } from "./local-antigravity-quota-client.ts";
+import { readLocalClaudeQuota } from "./local-claude-quota-client.ts";
 import installLocalOpenCodeGoUsage from "./local-opencode-go-usage.ts";
 import { readEasyCliProxyManagementKey } from "./local-ecpa-key.ts";
 import { configuredCredentialFilter } from "./local-quota-models.ts";
@@ -16,9 +17,12 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 	installLocalOpenCodeGoUsage(pi);
 	const env = deps.env ?? process.env;
 	let refreshing = false;
+	let sessionEnded = false;
+	pi.on("session_shutdown", () => { sessionEnded = true; });
 	pi.registerCommand("local-quotas-refresh", {
-		description: "Refresh real local Codex and Antigravity (Gemini, Claude/GPT) quotas in PROFILE → QUOTAS for the active orchestrator and profile routes (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",
+		description: "Refresh real local Codex, Antigravity (Gemini, Claude/GPT) and native Claude OAuth quotas in PROFILE → QUOTAS for the active orchestrator and profile routes (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",
 		handler: async (args, ctx) => {
+			if (sessionEnded) return;
 			const notify = (message: string, kind: "info" | "warning") => { if (ctx.hasUI) ctx.ui.notify(message, kind); };
 			if (args.trim()) {
 				notify("Usage: /local-quotas-refresh (no arguments).", "warning");
@@ -41,6 +45,12 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 				notify("No local EasyCLIProxyAPI models are used by this session's orchestrator or profile routes.", "info");
 				return;
 			}
+			const scopeChanged = () => {
+				if (sessionEnded) return true;
+				if (activeScope().scopeId === scope.scopeId) return false;
+				notify("Local quota refresh discarded: the session's local models changed. Run /local-quotas-refresh again.", "info");
+				return true;
+			};
 			refreshing = true;
 			try {
 				const key = deps.readKey ? deps.readKey() : process.env.CLIPROXYAPI_MANAGEMENT_KEY || readEasyCliProxyManagementKey();
@@ -49,26 +59,28 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 					return;
 				}
 				const files = await listLocalCredentials(key, deps.transport);
+				if (sessionEnded) return;
 				if (!files) {
 					notify("Local quota refresh failed: no usable reading. Previous readings, if any, were kept.", "warning");
 					return;
 				}
 				const { filter, partial: incompleteMatches } = await configuredCredentialFilter(files, key, deps.transport, scope.ids);
-				const [cx, ag] = await Promise.all([
+				if (scopeChanged()) return;
+				const [cx, ag, cl] = await Promise.all([
 					readLocalCodexQuota(files, key, deps.transport, deps.now, filter),
 					readLocalAntigravityQuota(files, key, deps.transport, deps.now, filter),
+					readLocalClaudeQuota(files, key, deps.transport, deps.now ?? Date.now, filter),
 				]);
-				if (activeScope().scopeId !== scope.scopeId) {
-					notify("Local quota refresh discarded: the session's local models changed. Run /local-quotas-refresh again.", "info");
-					return;
-				}
+				if (scopeChanged()) return;
 				const codex = cx.status === "success" ? cx.reading : null;
 				const antigravity = ag.status === "success" ? ag.reading : null;
-				pi.events.emit(LOCAL_PROVIDER_QUOTAS_EVENT, { scope: scope.scopeId, codex, antigravity });
+				const claude = cl.status === "success" ? cl.reading : undefined;
+				pi.events.emit(LOCAL_PROVIDER_QUOTAS_EVENT, { scope: scope.scopeId, codex, antigravity, ...(claude ? { claude } : {}) });
 				const parts: string[] = [];
 				if (codex) parts.push(`Codex ${accounts(codex.accounts.length)}`);
 				if (antigravity) parts.push(`Antigravity ${accounts(antigravity.accounts.length)}`);
-				const partial = incompleteMatches || codex?.partial || antigravity?.partial;
+				if (claude) parts.push(`Claude ${accounts(claude.accounts.length)}`);
+				const partial = incompleteMatches || codex?.partial || antigravity?.partial || claude?.partial || cl.status === "failed";
 				if (parts.length) {
 					notify(`Refreshed real local quotas in PROFILE → QUOTAS: ${parts.join(", ")}${partial ? " (partial: some readings were omitted)" : ""}.`, "info");
 				} else if (incompleteMatches || filter.size) {

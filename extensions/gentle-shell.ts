@@ -161,6 +161,7 @@ import { SidebarGitCards } from "../lib/git-cards.ts";
 import { buildProfileCards, profileQuotaTimeKey, type ProfileCardId, type ProfileCardsFrame, type ProfileCardsSnapshot } from "../lib/profile-cards.ts";
 import { parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
 import { parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
+import { parseLocalClaudeDisplay } from "../lib/local-claude-quota-display.ts";
 import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, localQuotaScope } from "../lib/local-quota-scope.ts";
 import { observeSessionProfileBindings } from "../lib/session-profile-binding.ts";
 import { buildEngramCards, deriveEngramCloudSnapshot, engramCardsDigest, engramDashboardUrl, parseEngramEnrollment, parseEngramHealth, parseEngramObservationList, parseEngramStats, type EngramCardId, type EngramObservationSnapshot, type EngramCardsSnapshot } from "../lib/engram-cards.ts";
@@ -2191,7 +2192,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 	const usageSources = new UsageSourceRegistry();
 	let renderHost: ShellRenderHost | undefined;
 	// The local display has no entry in the live usage store, source registry or routing policy.
-	let localQuotas: { scope: string; localCodexQuota?: ProviderUsage; localAntigravityQuota?: ProviderUsage } | undefined;
+	let localQuotas: ({ scope: string } & Pick<ProfileCardsSnapshot, "localCodexQuota" | "localAntigravityQuota" | "localClaudeQuota">) | undefined;
 	let localRouteIds: string[] = [];
 	const readLocalRoutes = (ctx: ExtensionContext) => localQuotaRouteIds({
 		sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, configHome: gentlePiConfigHome(env), resolveWorktree: deps.resolveWorktree, env,
@@ -2218,14 +2219,15 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 		const ctx = currentContext;
 		if (!ctx || !payload || typeof payload !== "object") return;
 		try {
-			const { scope, codex, antigravity } = payload as { scope?: unknown; codex?: unknown; antigravity?: unknown };
+			const { scope, codex, antigravity, claude } = payload as { scope?: unknown; codex?: unknown; antigravity?: unknown; claude?: unknown };
 			const localCodexQuota = codex === null ? undefined : parseLocalCodexDisplay(codex);
 			const localAntigravityQuota = antigravity === null ? undefined : parseLocalAntigravityDisplay(antigravity);
-			if ((codex !== null && !localCodexQuota) || (antigravity !== null && !localAntigravityQuota)) return;
+			const localClaudeQuota = claude == null ? undefined : parseLocalClaudeDisplay(claude);
+			if ((codex !== null && !localCodexQuota) || (antigravity !== null && !localAntigravityQuota) || (claude != null && !localClaudeQuota)) return;
 			const routes = readLocalRoutes(ctx);
 			if (typeof scope !== "string" || scope !== localScopeFor(ctx, routes)) return;
 			localRouteIds = routes;
-			localQuotas = localCodexQuota || localAntigravityQuota ? { scope, localCodexQuota, localAntigravityQuota } : undefined;
+			localQuotas = localCodexQuota || localAntigravityQuota || localClaudeQuota ? { scope, localCodexQuota, localAntigravityQuota, localClaudeQuota } : undefined;
 			renderHost?.requestRender();
 		} catch { /* Ignore malformed display messages. */ }
 	});
@@ -3522,7 +3524,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 					return [id, profileQuotaTimeKey(reading, now)];
 				};
 				const local = visibleLocalQuotas(ctx);
-				return [usage.all().map(readingKey), local?.localCodexQuota && readingKey(local.localCodexQuota), local?.localAntigravityQuota && readingKey(local.localAntigravityQuota)];
+				return [usage.all().map(readingKey), ...[local?.localCodexQuota, local?.localAntigravityQuota, local?.localClaudeQuota].map(reading => reading && readingKey(reading))];
 			};
 			const profileCollapsed = new Set<ProfileCardId>();
 			let profileHover: ProfileCardId | undefined;

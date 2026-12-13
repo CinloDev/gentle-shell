@@ -1110,10 +1110,30 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		localMode = "unavailable";
 		await refresh.handler("", ctx);
 		assert.equal(profile(), healthy, "a live failure keeps the last good display");
+		const reading = { fetchedAt: now, partial: false, accounts: [{ fiveHour }] };
+		const legacy = { scope, codex: reading, antigravity: null };
+		pi.events.emit(event, legacy);
+		assert.match(profile(), /Codex · just now[\s\S]*5h\s+[▰▱]+\s+1%/, "older local snapshot callers still work without a Claude field");
+		const claude = { fetchedAt: now, partial: false, accounts: [{ name: "fixture-oauth", week: { usedPercent: 75, resetAt: now + 3_600_000 } }] };
+		const claudeSnapshot = { ...legacy, claude };
+		pi.events.emit(event, claudeSnapshot);
+		assert.match(profile(), /openai-codex · updated just now[\s\S]*53%[\s\S]*Codex · just now[\s\S]*Claude · just now\s+% left[\s\S]*fixture-oauth\s+week\s+[▰▱]+\s+25% 1h 0m/);
+		const claudeOnly = { ...claudeSnapshot, codex: null };
+		pi.events.emit(event, claudeOnly);
+		assert.match(profile(), /Claude · just now[\s\S]*week\s+[▰▱]+\s+25%/);
+		pi.events.emit(event, { ...claudeOnly, claude: { ...claude, accounts: [{ sonnetWeek: { usedPercent: 88, resetAt: null } }] } });
+		const withClaude = profile();
+		assert.match(withClaude, /Claude · just now[\s\S]*Sonnet week\s+[▰▱]+\s+12%/, "Claude-only readings repaint even at an identical timestamp");
+		assert.doesNotMatch(withClaude, /fixture-oauth|\bCodex · just now/);
+		for (const accounts of [[{ ...claude.accounts[0], label: "unsanitized" }], [{ ...claude.accounts[0], name: "private@example.test" }],
+			[{ fiveHour: { ...fiveHour, usedPercent: -1 } }], [{ fiveHour: { ...fiveHour, resetAt: "not a number" } }], Array(9).fill({ fiveHour })]) {
+			pi.events.emit(event, { ...claudeSnapshot, codex: null, claude: { ...claude, accounts } });
+			assert.equal(profile(), withClaude, "malformed Claude data does not replace the verified snapshot");
+		}
 		Object.assign(ctx.model!, { id: "different/gpt-5.5" });
-		assert.doesNotMatch(profile(), /Codex · just now/, "a model switch hides stale local readings without another refresh");
-		pi.events.emit(event, { scope, codex: { fetchedAt: now, partial: false, accounts: [{ fiveHour }] }, antigravity: null });
-		assert.doesNotMatch(profile(), /Codex · just now/, "a late event from the previous scope is ignored");
+		assert.doesNotMatch(profile(), /\b(?:Codex|Claude) · just now/, "a model switch hides stale local readings without another refresh");
+		pi.events.emit(event, claudeSnapshot);
+		assert.doesNotMatch(profile(), /\b(?:Codex|Claude) · just now/, "a late event from the previous scope is ignored");
 		assert.deepEqual(ui.notices, [...noticesBefore, failed,
 			"Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account (partial: some readings were omitted).", "Refreshed real local quotas in PROFILE → QUOTAS: Codex 2 accounts.", failed]);
 		const scan = ["/v8/management/credentials", "/v8/management/credentials/models", "/v8/management/credentials/models", "/v8/management/requests/api-call", "/v8/management/requests/api-call"];

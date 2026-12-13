@@ -5,6 +5,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { parseUsageSource, USAGE_SOURCE_EVENT } from "../lib/shell-usage.ts";
 import { bindSessionProfile, clearSessionProfileBinding } from "../lib/session-profile-binding.ts";
 import type { LocalCodexTransport } from "../dev/local-codex-quota-client.ts";
+import { isolateProcessConfigHome } from "./isolated-config-home.ts";
+
+isolateProcessConfigHome();
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
 const now = Date.parse("2030-01-01T00:00:00Z");
@@ -30,13 +33,14 @@ async function installPreview(overrides?: { readKey?: () => string | undefined; 
 		events: { emit: (event: string, payload: unknown) => events.push([event, payload]) },
 	} as unknown as ExtensionAPI, { ...overrides, now: () => now });
 	assert.deepEqual(events, [], "loading the extension alone does not publish anything");
-	assert.deepEqual(hooks.map(([name]) => name), ["session_start"]);
-	hooks[0][1]();
+	const start = hooks.find(([name]) => name === "session_start");
+	assert.ok(start);
+	start[1]();
 	assert.equal(events.length, 1, "only the existing OpenCode Go adapter registers on startup");
 	assert.equal(events[0][0], USAGE_SOURCE_EVENT);
 	const go = parseUsageSource(events[0][1]);
 	assert.equal(go?.provider, "opencode-go");
-	return { commands, events, go: go! };
+	return { commands, events, go: go!, hooks };
 }
 
 test("the sample-data preview command is not registered; only refresh is", async () => {
@@ -115,6 +119,69 @@ test("one refresh lists credentials once and publishes one Codex and Antigravity
 	assert.deepEqual(notices, [["Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account, Antigravity 1 account (partial: some readings were omitted).", "info"]]);
 });
 
+test("refresh relays only positively identified native Claude OAuth accounts matching active aliases", async () => {
+	const requests: Array<{ url: string; method: string | undefined; body: unknown }> = [];
+	const entry = (name: string, fields: Record<string, unknown> = {}) => ({
+		provider: "claude", type: "claude", account_type: "oauth", disabled: false, name, auth_index: name, ...fields,
+	});
+	const { commands, events } = await installPreview({ readKey: () => "fixture-key", transport: async (url, options, body) => {
+		const relay = body === undefined ? undefined : JSON.parse(body);
+		requests.push({ url: url.href, method: options.method, body: relay });
+		const data = relay ? { status_code: 200, body: JSON.stringify({
+			five_hour: { utilization: 0, resets_at: "2030-01-01T01:00:00.123456+00:00" },
+			seven_day: { utilization: 87.5, resets_at: "2030-01-05T02:30:00Z" },
+			seven_day_opus: { utilization: 100 }, seven_day_sonnet: { utilization: 1, resetsAt: "2030-01-06T02:30:00Z" },
+			extra_usage: { utilization: 5 },
+		}) } : url.pathname.endsWith("/models") ? { models: [{ id: url.searchParams.get("name") === "paid" ? "pay-fixture/claude-model" : "unused/claude-model" }] }
+			: { files: [
+				entry("paid", { email: "not-the-prefix@example.test", access_token: "must-not-forward" }), entry("unrelated"),
+				entry("api-key", { account_type: "api_key" }), entry("unknown", { account_type: undefined }),
+				entry("disabled", { disabled: true }), entry("conflicting", { type: "antigravity" }),
+			] };
+		return Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { statusCode: 200 });
+	} });
+	const notices: string[][] = [];
+	const ctx = localContext(notices, "pay-fixture/claude-model-high") as unknown as Parameters<Command["handler"]>[1];
+	const command = commands.get("local-quotas-refresh")!;
+	await command.handler("", ctx);
+	assert.deepEqual(requests.map(({ url, method }) => [url, method]), [
+		["http://127.0.0.1:8317/v8/management/credentials", "GET"],
+		["http://127.0.0.1:8317/v8/management/credentials/models?name=paid", "GET"],
+		["http://127.0.0.1:8317/v8/management/credentials/models?name=unrelated", "GET"],
+		["http://127.0.0.1:8317/v8/management/requests/api-call", "POST"],
+	]);
+	assert.deepEqual(requests.map(({ body }) => body), [undefined, undefined, undefined, {
+		auth_index: "paid", method: "GET", url: "https://api.anthropic.com/api/oauth/usage",
+		header: { Authorization: "Bearer $TOKEN$", "Content-Type": "application/json", "anthropic-beta": "oauth-2025-04-20" },
+	}]);
+	assert.deepEqual(events.slice(1), [["gentle-pi:local-provider-quotas/v1", {
+		scope: JSON.stringify(["local-quotas-fixture", "pay-fixture/claude-model-high"]), codex: null, antigravity: null,
+		claude: { fetchedAt: now, partial: false, accounts: [{ name: "pay-fixture", fiveHour: { usedPercent: 0, resetAt: now + 3_600_123 },
+			week: { usedPercent: 87.5, resetAt: Date.parse("2030-01-05T02:30:00Z") }, opusWeek: { usedPercent: 100, resetAt: null },
+			sonnetWeek: { usedPercent: 1, resetAt: Date.parse("2030-01-06T02:30:00Z") } }] },
+	}]]);
+	assert.deepEqual(notices, [["Refreshed real local quotas in PROFILE → QUOTAS: Claude 1 account.", "info"]]);
+	assert.match(command.description ?? "", /Claude OAuth/);
+});
+
+test("a different Claude model generation is not a quota alias variant", async () => {
+	const requests: string[] = [];
+	const { commands, events } = await installPreview({ readKey: () => "fixture-key", transport: async (url, options) => {
+		requests.push(`${options.method} ${url.pathname}${url.search}`);
+		const fixture = url.pathname.endsWith("/models") ? { models: [{ id: "paid-fixture/claude-opus-4" }] }
+			: { files: [{ provider: "claude", account_type: "oauth", disabled: false, name: "paid", auth_index: "paid" }] };
+		return Object.assign(Readable.from([Buffer.from(JSON.stringify(fixture))]), { statusCode: 200 });
+	} });
+	const notices: string[][] = [];
+	const ctx = localContext(notices, "paid-fixture/claude-opus-4-5") as unknown as Parameters<Command["handler"]>[1];
+	await commands.get("local-quotas-refresh")!.handler("", ctx);
+	assert.deepEqual(requests, ["GET /v8/management/credentials", "GET /v8/management/credentials/models?name=paid"]);
+	assert.deepEqual(events.slice(1), [["gentle-pi:local-provider-quotas/v1", {
+		scope: JSON.stringify(["local-quotas-fixture", "paid-fixture/claude-opus-4-5"]), codex: null, antigravity: null,
+	}]]);
+	assert.deepEqual(notices, [["No local quota accounts match this session's models.", "info"]]);
+});
+
 test("without an injected reader, refresh prefers the environment key and falls back to EasyCLIProxyAPI's config", async () => {
 	const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");
@@ -165,34 +232,39 @@ test("the local entry point keeps OpenCode Go on its documented endpoint and inj
 });
 
 
-test("refresh does not publish if a profile route changes while quota I/O is pending", async t => {
+for (const [provider, endSession] of [["antigravity", false], ["claude", false], ["claude", true]] as const) test(`refresh does not publish if the ${provider} ${endSession ? "session ends" : "profile route changes"} while quota I/O is pending`, async t => {
 	const notices: string[][] = [];
 	const context = localContext(notices);
-	const model = { provider: "ecpa", id: "worker/gemini", baseUrl: localBase };
+	const model = { provider: "ecpa", id: provider === "claude" ? "worker/claude-model" : "worker/gemini", baseUrl: localBase };
 	const sessionId = context.sessionManager.getSessionId();
-	bindSessionProfile(sessionId, "team", { worker: { model: "ecpa/worker/gemini" } });
+	bindSessionProfile(sessionId, "team", { worker: { model: `ecpa/${model.id}` } });
 	t.after(() => clearSessionProfileBinding(sessionId));
 	const { promise: started, resolve: signalStarted } = Promise.withResolvers<void>();
 	const { promise: proceed, resolve: release } = Promise.withResolvers<void>();
 	const paths: string[] = [];
-	const { commands, events } = await installPreview({ readKey: () => "fixture-key", transport: async (url, _options, body) => {
+	const { commands, events, hooks } = await installPreview({ readKey: () => "fixture-key", transport: async (url, _options, body) => {
 		paths.push(url.pathname);
 		const data = body ? (signalStarted(), await proceed, {
-			status_code: 200, body: JSON.stringify({ groups: [{ displayName: "Gemini Models", buckets: [{ window: "weekly", remainingFraction: 0.4 }] }] }),
+			status_code: 200, body: JSON.stringify(provider === "claude" ? { seven_day: { utilization: 60 } }
+				: { groups: [{ displayName: "Gemini Models", buckets: [{ window: "weekly", remainingFraction: 0.4 }] }] }),
 		}) : url.pathname.endsWith("/models") ? { models: [{ id: model.id }] } : {
-			files: [{ name: "worker", provider: "antigravity", auth_index: "worker", account_type: "oauth", disabled: false, project_id: "fixture-project" }],
+			files: [{ name: "worker", provider, auth_index: "worker", account_type: "oauth", disabled: false, project_id: "fixture-project" }],
 		};
 		return Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { statusCode: 200 });
 	} });
 	const ctx = { ...context, modelRegistry: { getAll: () => [model] } } as unknown as Parameters<Command["handler"]>[1];
 	const refresh = commands.get("local-quotas-refresh")!.handler("", ctx);
 	await Promise.race([started, refresh.then(() => assert.fail("refresh did not reach the relay"))]);
-	bindSessionProfile(sessionId, "solo", {});
+	if (endSession) {
+		const shutdown = hooks.find(([name]) => name === "session_shutdown");
+		assert.ok(shutdown);
+		shutdown[1]();
+	} else bindSessionProfile(sessionId, "solo", {});
 	release();
 	await refresh;
 	assert.deepEqual(paths, ["/v8/management/credentials", "/v8/management/credentials/models", "/v8/management/requests/api-call"]);
 	assert.deepEqual(events.slice(1), []);
-	assert.deepEqual(notices, [["Local quota refresh discarded: the session's local models changed. Run /local-quotas-refresh again.", "info"]]);
+	assert.deepEqual(notices, endSession ? [] : [["Local quota refresh discarded: the session's local models changed. Run /local-quotas-refresh again.", "info"]]);
 });
 
 test("no local model in the current session means no key access, network or quota publication", async () => {

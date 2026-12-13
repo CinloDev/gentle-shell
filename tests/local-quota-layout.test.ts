@@ -9,6 +9,9 @@ import { configuredCredentialFilter } from "../dev/local-quota-models.ts";
 import { parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
 import { parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
 import { buildProfileCards } from "../lib/profile-cards.ts";
+import { isolateProcessConfigHome } from "./isolated-config-home.ts";
+
+isolateProcessConfigHome();
 
 const now = Date.parse("2030-01-01T00:00:00Z");
 const minute = 60_000;
