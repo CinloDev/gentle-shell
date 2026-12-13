@@ -222,25 +222,20 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	}
 	const locals = [snapshot.localCodexQuota, snapshot.localAntigravityQuota, snapshot.localClaudeQuota].filter((local): local is ProviderUsage => Boolean(local));
 	locals.forEach(local => quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge, providerCount++ > 0)));
+	const arrow = ` ${LINK} `;
+	const routingRoom = Math.max(0, width - PANEL_ROW_INDENT - visibleWidth(arrow));
+	// Size the role column once for the whole card, capping it on narrow rails.
+	const maxRoleWidth = Math.max(1, Math.floor((routingRoom - 1) / 2));
+	const roleWidth = snapshot.routing.reduce((longest, { role }) => Math.max(longest, Math.min(maxRoleWidth, visibleWidth(role))), 0);
+	const modelBudget = Math.max(1, routingRoom - roleWidth - 2); // gap and right-edge effort marker
 	const routingBody: string[] = snapshot.routing.length
 		? snapshot.routing.map(entry => {
-			const arrow = ` ${LINK} `;
-			// The panel owns indentation; reserve the arrow once, then share the rest.
-			const room = Math.max(0, width - PANEL_ROW_INDENT - visibleWidth(arrow));
-			const left = truncateToWidth(entry.role, Math.max(1, Math.min(room, Math.floor((room - 1) / 2))), "…");
-			const right = truncateToWidth(entry.model, Math.max(1, room - visibleWidth(left)), "…");
-				const effort = entry.effort ? EFFORT_LETTER[entry.effort] ?? entry.effort.slice(0, 1) : "";
-			// The marker column is RESERVED on every row and the model column gets
-			// whatever the row has left after the role and the reserved marker: a
-			// FIXED per-row budget. Every model truncates to that same width (…
-			// included), so all rows share one … column and the effort letter (or
-			// its space) sits in the same right-edge column on every row, and the
-			// outer row clip can never discard the marker.
-			const reserve = 2; // one gap column + the marker column
-			const modelBudget = Math.max(1, room - visibleWidth(left) - reserve);
-			const modelText = truncateToWidth(entry.model, modelBudget, "…");
-			const pad = " ".repeat(Math.max(0, modelBudget - visibleWidth(modelText) + 1));
-			return renderPanelRow(width, `${theme.fg("text", left)}${theme.fg("muted", ` ${LINK} `)}${theme.fg("accent", modelText)}${pad}${effort ? theme.fg("warning", effort) : " "}`);
+			const role = truncateToWidth(entry.role, roleWidth, "…");
+			const rolePad = " ".repeat(Math.max(0, roleWidth - visibleWidth(role)));
+			const model = truncateToWidth(entry.model, modelBudget, "…");
+			const modelPad = " ".repeat(Math.max(0, modelBudget - visibleWidth(model) + 1));
+			const effort = entry.effort ? EFFORT_LETTER[entry.effort] ?? entry.effort.slice(0, 1) : "";
+			return renderPanelRow(width, `${theme.fg("text", role)}${rolePad}${theme.fg("muted", arrow)}${theme.fg("accent", model)}${modelPad}${effort ? theme.fg("warning", effort) : " "}`);
 		})
 		: [renderPanelRow(width, theme.fg("muted", "No routing rows"))];
 	// Like MAIN Status, keep density gaps outside the card ranges. Transparent

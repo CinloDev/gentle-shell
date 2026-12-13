@@ -58,9 +58,7 @@ test("profile cards spend the full useful width on long identity and routing tex
 		const marker = " ";
 		assert.equal(rows[groups[3].start + 1], fitted(`${paint.fg("text", role)}${paint.fg("muted", " → ")}${paint.fg("accent", model)}${marker}${marker}`));
 		assert.ok(rows.every(row => visibleWidth(row) <= width));
-		// Short route: model fits its budget, marker column is a reserved blank at
-// width-2-1... the row is space-padded to width by the panel anyway.
-if (width >= 20) assert.equal(plain([rows[groups[3].start + 2]])[0].trimEnd(), "  worker → short", "short route is unchanged");
+		if (width >= 20) assert.equal(plain([rows[groups[3].start + 2]])[0].trimEnd(), "  worker  → short", "shorter role is padded to the same column");
 	}
 });
 
@@ -76,7 +74,7 @@ test("profile cards paint the active profile, model/context and routing rows", (
 	assert.match(text, /\$0\.25/);
 	assert.match(text, /ROUTING/);
 	assert.match(text, /explore → gemini\/flash/);
-	assert.match(text, /worker → anthropic\/sonnet/);
+	assert.match(text, /worker  → anthropic\/sonnet/);
 });
 
 test("PROFILE quotas align responsive left-style gauges and preserve percentages before reset columns", () => {
@@ -205,6 +203,24 @@ test("PROFILE routing rows append the effort letter in a distinct color at the r
 	assert.ok(passiveLine && !/[a-z]$/.test(passiveLine.trimEnd()), "an undefined effort paints no letter");
 	const plainLine = wideLines.find(line => line.includes("passive"));
 	assert.ok(plainLine && !/[a-z]$/.test(plainLine.trimEnd()), "an undefined effort paints a blank marker");
+});
+
+test("PROFILE routing aligns arrows and model starts in display cells", () => {
+	const snapshot: ProfileCardsSnapshot = { routing: [
+		{ role: "gentle-ai-explore", model: "provider/alpha-long-model", effort: "high" },
+		{ role: "短-01", model: "provider/bravo-long-model" },
+		{ role: "judge", model: "provider/charlie-long-model", effort: "off" },
+	] };
+	for (const width of [16, 28, 44]) {
+		const frame = buildProfileCards(snapshot, theme, width, "compact");
+		const group = frame.groups.at(-1)!;
+		const lines = frame.rows.slice(group.start + 1, group.end);
+		const modelColumns = lines.map(line => visibleWidth(line.split(" → ")[0]) + 3);
+		assert.equal(new Set(modelColumns).size, 1, `${width} columns: every model starts in the same cell`);
+		assert.deepEqual(lines.map(line => line.split(" → ")[1].trimEnd().slice(0, 1)), ["p", "p", "p"]);
+		assert.ok(lines.every(line => visibleWidth(line) === width));
+		assert.deepEqual(lines.map(line => line.at(-1)), ["h", " ", "o"]);
+	}
 });
 
 test("PROFILE model context row paints the shared context gauge", () => {

@@ -1570,7 +1570,10 @@ test("PROFILE long routes fill the useful composed frame width without consuming
 				const expected = surface === "tinted" ? `   ${content} ` : float ? ` ▎ ${content}   ` : `│ ${content} │`;
 				assert.equal(stripAnsi(route), expected, "only intentional border/margin padding remains");
 				assert.equal(visibleWidth(route), 50);
-				assert.ok(rows.some(row => stripAnsi(row).includes("worker → short")), "short route remains unchanged");
+				const shortRoute = rows.find(row => stripAnsi(row).includes("worker  → short"));
+				assert.ok(shortRoute, "short route stays intact with its role padded");
+				const modelColumn = (row: string) => visibleWidth(stripAnsi(row).split(" → ")[0]) + 3;
+				assert.equal(modelColumn(shortRoute), modelColumn(route), "models align in the composed frame");
 				assert.deepEqual(scroll.render(50), rows, "cached frame stays stable");
 			} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
 		});
