@@ -1,6 +1,7 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatCost } from "./shell-bar.ts";
 import { PANEL_ROW_INDENT, renderPanelHeader, renderPanelRow, sectionGap } from "./shell-panel.ts";
+import { paintHoverable } from "./shell-hover.ts";
 import { paintGauge, type GaugePaint, type GaugeTone } from "./shell-gauge.ts";
 import { groupUsageLimits, updatedAgo, type ProviderUsage } from "./shell-usage.ts";
 import type { Density } from "./visual-customization-policy.ts";
@@ -24,6 +25,7 @@ export type ProfileCardsSnapshot = {
 	localCodexQuota?: ProviderUsage;
 	localAntigravityQuota?: ProviderUsage;
 	localClaudeQuota?: ProviderUsage;
+	localQuotaRefreshAvailable?: boolean;
 	/** Host clock for the shared reset-label policy; no clock or polling here. */
 	now?: number;
 	/** Already-resolved host gauge styling; painting never reads theme files. */
@@ -128,13 +130,13 @@ export function profileQuotaTimeKey(usage: ProviderUsage, now: number): string[]
 }
 
 export type ProfileCardId = "profile" | "model" | "quotas" | "routing";
-export type ProfileCardsState = { collapsed?: ReadonlySet<ProfileCardId>; hovered?: ProfileCardId };
+export type ProfileCardsState = { collapsed?: ReadonlySet<ProfileCardId>; hovered?: ProfileCardId | "refresh-local-quotas" };
 export type ProfileCardsFrame = {
 	rows: string[];
 	groups: Array<{ start: number; end: number }>;
 	headers: Array<{ id: ProfileCardId; row: number }>;
 	/** Click targets that are not card headers, in the same logical row space. */
-	actions: Array<{ id: "fetch-quotas"; row: number }>;
+	actions: Array<{ id: "fetch-quotas" | "refresh-local-quotas"; row: number }>;
 	/** Body rows that open the existing /gentle:profiles modal with the default preselection. */
 	entries: Array<{ id: "open-profiles"; row: number }>;
 	/** Role rows that open the modal focused on that routing row (orchestrator or agent). */
@@ -214,6 +216,10 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	if (quotaHint) {
 		quotaBody.push(renderPanelRow(width, theme.fg("muted", snapshot.quotas?.length ? "No cached quotas match this profile's routing" : "Run /gentle:usage to fetch")));
 	}
+	const localRefreshOffset = Number(quotaHint);
+	if (snapshot.localQuotaRefreshAvailable) {
+		quotaBody.splice(localRefreshOffset, 0, renderPanelRow(width, paintHoverable(theme, "↻ Refresh local", state.hovered === "refresh-local-quotas", "accent")));
+	}
 	const locals = [snapshot.localCodexQuota, snapshot.localAntigravityQuota, snapshot.localClaudeQuota].filter((local): local is ProviderUsage => Boolean(local));
 	locals.forEach(local => quotaBody.push(...localQuotaRows(local, snapshot.now ?? local.fetchedAt, theme, width, snapshot.gauge, providerCount++ > 0)));
 	const routingBody: string[] = snapshot.routing.length
@@ -269,9 +275,11 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 	}
 	card("model", "Model", "", modelBody);
 	card("quotas", "Quotas", "", quotaBody);
-	// The hint row is the one non-header click target: clicking it asks the
-	// existing usage refresh owner for the scoped providers.
-	if (quotaHint && !state.collapsed?.has("quotas")) frame.actions.push({ id: "fetch-quotas", row: frame.headers[frame.headers.length - 1].row + 1 });
+	if (!state.collapsed?.has("quotas")) {
+		const bodyStart = frame.headers[frame.headers.length - 1].row + 1;
+		if (quotaHint) frame.actions.push({ id: "fetch-quotas", row: bodyStart });
+		if (snapshot.localQuotaRefreshAvailable) frame.actions.push({ id: "refresh-local-quotas", row: bodyStart + localRefreshOffset });
+	}
 	card("routing", "Routing", `${snapshot.routing.length}`, routingBody);
 	return frame;
 }

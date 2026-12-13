@@ -251,6 +251,32 @@ test("PROFILE quota hint exposes a fetch action only while the hint row is rende
 	assert.equal(collapsed.actions.length, 0);
 });
 
+test("PROFILE inserts one styled local refresh action into expanded QUOTAS without changing its other rows", () => {
+	const now = Date.parse("2030-01-01T00:00:00Z");
+	const localCodexQuota = parseLocalCodexDisplay({ fetchedAt: now, partial: false, accounts: [{ name: "fixture-codex", fiveHour: { usedPercent: 25, resetAt: now + 3_600_000 }, week: { usedPercent: 75, resetAt: now + 86_400_000 } }] })!;
+	const painted = { fg: (role: string, value: string) => `${role === "warning" ? "\x1b[33m" : role === "accent" ? "\x1b[35m" : "\x1b[90m"}${value}\x1b[39m` };
+	for (const quotas of [[], full.quotas]) for (const local of [undefined, localCodexQuota]) for (const width of [16, 44, 50]) {
+		const snapshot: ProfileCardsSnapshot = { routing: [], now, quotas, localCodexQuota: local };
+		const before = buildProfileCards(snapshot, painted, width, "comfortable");
+		const optedIn = { ...snapshot, localQuotaRefreshAvailable: true };
+		const after = buildProfileCards(optedIn, painted, width, "comfortable");
+		const quotasIndex = before.headers.findIndex(({ id }) => id === "quotas");
+		const group = before.groups[quotasIndex];
+		const row = group.start + (before.actions.length ? 2 : 1);
+		assert.deepEqual(after.actions, [...before.actions, { id: "refresh-local-quotas", row }]);
+		assert.equal(plain([after.rows[row]])[0].trimEnd(), width === 16 ? "  ↻ Refresh loc…" : "  ↻ Refresh local");
+		assert.ok(after.rows[row].startsWith("  \x1b[35m↻ Refresh"), "the action uses the accent role at rest");
+		assert.deepEqual(after.rows.toSpliced(row, 1), before.rows, "one row, no added blank line or moved hint");
+		assert.deepEqual(after.groups[quotasIndex], { start: group.start, end: group.end + 1 });
+		assert.ok(after.rows.every(line => visibleWidth(line) <= width));
+		const hovered = buildProfileCards(optedIn, painted, width, "comfortable", { hovered: "refresh-local-quotas" });
+		assert.equal(hovered.rows[row], after.rows[row].replace("\x1b[35m", "\x1b[33m"));
+		assert.deepEqual(hovered.rows.toSpliced(row, 1), before.rows);
+		const folded = { collapsed: new Set<ProfileCardId>(["quotas"]) };
+		assert.deepEqual(buildProfileCards(optedIn, painted, width, "comfortable", folded), buildProfileCards(snapshot, painted, width, "comfortable", folded));
+	}
+});
+
 test("PROFILE quotas render normalized cached providers, caps and resets without nonfinite percentages", () => {
 	const now = 1_788_600_000_000;
 	const codex = parseCodexUsage({ plan_type: "Plus", rate_limit: { primary_window: { used_percent: 25, limit_window_seconds: 18000, reset_after_seconds: 3600 }, secondary_window: { used_percent: 80, limit_window_seconds: 604800 } } }, now);

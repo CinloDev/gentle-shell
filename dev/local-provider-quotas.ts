@@ -1,6 +1,7 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { gentlePiConfigHome } from "../lib/agent-home.ts";
 import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, localQuotaScope } from "../lib/local-quota-scope.ts";
+import { LOCAL_QUOTAS_REFRESH_COMMAND, LOCAL_QUOTAS_REFRESH_REQUEST, respondToLocalQuotaRefreshProbe } from "../lib/local-quotas-refresh-request.ts";
 import { resolveSessionWorktree } from "../lib/session-worktree-registry.ts";
 import { isUsableManagementKey, listLocalCredentials, readLocalCodexQuota, type LocalCodexTransport } from "./local-codex-quota-client.ts";
 import { readLocalAntigravityQuota } from "./local-antigravity-quota-client.ts";
@@ -18,10 +19,9 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 	const env = deps.env ?? process.env;
 	let refreshing = false;
 	let sessionEnded = false;
-	pi.on("session_shutdown", () => { sessionEnded = true; });
-	pi.registerCommand("local-quotas-refresh", {
+	const command = {
 		description: "Refresh real local Codex, Antigravity (Gemini, Claude/GPT) and native Claude OAuth quotas in PROFILE → QUOTAS for the active orchestrator and profile routes (uses CLIPROXYAPI_MANAGEMENT_KEY or EasyCLIProxyAPI's key; no arguments).",
-		handler: async (args, ctx) => {
+		handler: async (args: string, ctx: ExtensionContext) => {
 			if (sessionEnded) return;
 			const notify = (message: string, kind: "info" | "warning") => { if (ctx.hasUI) ctx.ui.notify(message, kind); };
 			if (args.trim()) {
@@ -92,5 +92,18 @@ export default function installLocalProviderQuotas(pi: ExtensionAPI, deps: Local
 				refreshing = false;
 			}
 		},
+	};
+	pi.registerCommand(LOCAL_QUOTAS_REFRESH_COMMAND, command);
+	let clickContext: ExtensionContext | undefined;
+	pi.on("session_start", (_event, ctx) => { clickContext = ctx; });
+	pi.on("session_shutdown", () => { sessionEnded = true; clickContext = undefined; });
+	const clickContextFor = (sessionId: unknown) => {
+		const ctx = clickContext;
+		return !sessionEnded && ctx?.hasUI && ctx.sessionManager.getSessionId() === sessionId ? ctx : undefined;
+	};
+	respondToLocalQuotaRefreshProbe(pi, sessionId => Boolean(clickContextFor(sessionId)));
+	pi.events.on?.(LOCAL_QUOTAS_REFRESH_REQUEST, (sessionId) => {
+		const ctx = clickContextFor(sessionId);
+		if (ctx) return command.handler("", ctx);
 	});
 }

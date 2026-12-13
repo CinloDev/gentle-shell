@@ -163,6 +163,7 @@ import { parseLocalCodexDisplay } from "../lib/local-codex-quota-display.ts";
 import { parseLocalAntigravityDisplay } from "../lib/local-antigravity-quota-display.ts";
 import { parseLocalClaudeDisplay } from "../lib/local-claude-quota-display.ts";
 import { LOCAL_PROVIDER_QUOTAS_EVENT, localQuotaModelIds, localQuotaRouteIds, localQuotaScope } from "../lib/local-quota-scope.ts";
+import { localQuotaRefreshAvailable, requestLocalQuotaRefresh } from "../lib/local-quotas-refresh-request.ts";
 import { observeSessionProfileBindings } from "../lib/session-profile-binding.ts";
 import { buildEngramCards, deriveEngramCloudSnapshot, engramCardsDigest, engramDashboardUrl, parseEngramEnrollment, parseEngramHealth, parseEngramObservationList, parseEngramStats, type EngramCardId, type EngramObservationSnapshot, type EngramCardsSnapshot } from "../lib/engram-cards.ts";
 import { ENGRAM_DEFAULT_PORT } from "../lib/gentle-shell-bundled.ts";
@@ -3509,6 +3510,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				routing: profileReader.routes(),
 				quotas: usage.all(),
 				...visibleLocalQuotas(ctx),
+				localQuotaRefreshAvailable: localQuotaRefreshAvailable(pi, ctx.sessionManager.getSessionId()),
 				now: deps.now(),
 			});
 			// Store recordings are replaced normalized objects, including when timestamps
@@ -3527,7 +3529,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				return [usage.all().map(readingKey), ...[local?.localCodexQuota, local?.localAntigravityQuota, local?.localClaudeQuota].map(reading => reading && readingKey(reading))];
 			};
 			const profileCollapsed = new Set<ProfileCardId>();
-			let profileHover: ProfileCardId | undefined;
+			let profileHover: ProfileCardId | "refresh-local-quotas" | undefined;
 			let profileWidth = tui.terminal?.columns;
 			let profileFrame: { width: number; frame: ProfileCardsFrame } | undefined;
 			const profileCard: SidebarRail = {
@@ -3537,7 +3539,7 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 				// footerStatus.key() is the cheap per-frame key the status rails reuse
 				// (issue #1681); routing rows ride in bounded text because their content
 				// can change while the profile label does not.
-				digest: () => JSON.stringify([footerStatus.key(), profileUsageKey(), visualSettings.density, profileReader(), profileReader.tier(), profileReader.configured(), profileReader.routes().map(entry => `${entry.role}:${entry.model}:${entry.effort ?? ""}`).join(";"), [...profileCollapsed], profileHover]),
+				digest: () => JSON.stringify([footerStatus.key(), profileUsageKey(), visualSettings.density, profileReader(), profileReader.tier(), profileReader.configured(), profileReader.routes().map(entry => `${entry.role}:${entry.model}:${entry.effort ?? ""}`).join(";"), [...profileCollapsed], profileHover, localQuotaRefreshAvailable(pi, ctx.sessionManager.getSessionId())]),
 				surface: "panel",
 				cardGroups: width => ({ groups: profileFrame?.width === width ? profileFrame.frame.groups : [] }),
 				render(width) {
@@ -3553,7 +3555,8 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 			const profileActionTarget = (y: number, width: number) => profileFrame?.width === width ? profileFrame.frame.actions.find(action => action.row === y)?.id : undefined;
 			const profileRegion = new NativePointerRegion(profileCard, {
 				onHover(event) {
-					const next = profileTarget(event.y, event.width);
+					const next = profileActionTarget(event.y, event.width) === "refresh-local-quotas"
+						? "refresh-local-quotas" : profileTarget(event.y, event.width);
 					if (next) setSidebarHover(tui, profileRegion, () => profileRegion.clearHover());
 					else setSidebarHover(tui);
 					if (next === profileHover) return { handled: true };
@@ -3584,14 +3587,22 @@ export default function gentleShell(pi: ExtensionAPI, env: NodeJS.ProcessEnv = p
 					}
 					// The quota hint is a shortcut onto the same refresh owner /gentle:usage
 					// uses, honoring the same per-provider throttle; it never bypasses it.
-					if (profileActionTarget(event.y, event.width) === "fetch-quotas") {
+					const action = profileActionTarget(event.y, event.width);
+					if (action === "fetch-quotas") {
 						void refreshUsage(ctx, false);
+						return { handled: true, render: true };
+					}
+					if (action === "refresh-local-quotas") {
+						if (liveRail()) requestLocalQuotaRefresh(pi, ctx.sessionManager.getSessionId());
 						return { handled: true, render: true };
 					}
 					const id = profileTarget(event.y, event.width);
 					if (!id) return undefined;
 					if (profileCollapsed.has(id)) profileCollapsed.delete(id);
-					else profileCollapsed.add(id);
+					else {
+						profileCollapsed.add(id);
+						if (id === "quotas" && profileHover === "refresh-local-quotas") profileRegion.clearHover();
+					}
 					return { handled: true, render: true };
 				},
 			});

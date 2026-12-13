@@ -1350,6 +1350,111 @@ test("PROFILE quota hint click fetches the scoped providers and a profile change
 	} finally { footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
 });
 
+test("PROFILE local refresh follows command availability and clicks the real handler without submitting a prompt", async t => {
+	const { default: installLocalQuotas } = await import("../dev/local-provider-quotas.ts");
+	const home = scopedDoubleEscCancelConfigHome(t);
+	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "transparent", density: "compact" }, { gentlePiConfigHome: home });
+	writeFileSync(join(home, "sidebar-tabs.json"), JSON.stringify({ schema: "gentle-pi.sidebar-tabs/v1", policy: "on", main: "on", git: "off", gitHistory: "on", diff: "off", tree: "off", profile: "on" }));
+	const { pi, handlers, sentMessages } = fakePi();
+	const local = fakePi();
+	local.pi.events = pi.events;
+	const { commands } = local;
+	const command = "local-quotas-refresh";
+	const commandInfo = { name: command, sourceInfo: FAKE_SOURCE_INFO };
+	let listed: SlashCommandInfo["source"] | undefined = "prompt";
+	pi.getCommands = () => listed ? [{ ...commandInfo, source: listed }] : [];
+	let now = Date.parse("2030-01-01T00:00:00Z"), officialReads = 0, keyReads = 0, localReads = 0;
+	const env = { GENTLE_PI_CONFIG_HOME: home, GENTLE_PI_SHELL_CHANGES_WATCH_MS: "off" };
+	gentleShell(pi, env, { now: () => now, fetch: async () => { throw new Error("no network in this fixture"); } });
+	const { ctx, ui } = fakeContext({ cwd: home, oauth: false });
+	Object.assign(ctx.model!, { provider: "ecpa", id: "fixture/model", baseUrl: "http://127.0.0.1:8317/v1" });
+	const routes = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`agent-${i}`, { model: "ecpa/fixture/model" }]));
+	writeProfilesStore(home, { fixture: routes }, "fixture");
+	bindSessionProfile(ctx.sessionManager.getSessionId(), "fixture", routes);
+	t.after(() => clearSessionProfileBinding(ctx.sessionManager.getSessionId()));
+	const pendingListing = Promise.withResolvers<void>();
+	const installQuotas = () => installLocalQuotas(local.pi, { env, now: () => now, readKey: () => { keyReads++; return "fixture-key"; }, transport: async () => {
+		localReads++;
+		await pendingListing.promise;
+		return Object.assign(Readable.from(['{"files":[]}']), { statusCode: 200 });
+	} });
+	pi.events.emit(USAGE_SOURCE_EVENT, { schema: USAGE_SOURCE_SCHEMA, provider: "ecpa", fetch: async () => { officialReads++; return undefined; } });
+	const root = new VStack([{ component: { render: () => ["TRANSCRIPT"], invalidate() {} }, basis: 0, grow: 1 }]);
+	const host = { mode: "fullscreen", terminal: { rows: 24, columns: 160 }, layoutRoot: root, requestRender() {} };
+	await fire(handlers, "session_start", ctx); await settle();
+	const hoverTheme = { ...plainTheme, fg(role: string, value: string) { return value === "↻ Refresh local" ? `${role === "warning" ? "\x1b[33m" : "\x1b[35m"}${value}\x1b[39m` : value; } };
+	const footer = (ui.footerFactory as any)(host, hoverTheme, { getGitBranch: () => "main", getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} });
+	try {
+		const boxes = (box: any): any[] => [box, ...(box.children ?? []).flatMap(boxes)];
+		const layout = () => boxes(renderLayoutFrame(root, 160, 24, () => {}).root);
+		const nav = layout().find(box => / MAIN +PROF /.test(stripAnsi(box.component.render(box.rect.width)[0] ?? "")) && typeof box.component.getContentWidth !== "function");
+		const tabX = stripAnsi(nav.component.render(nav.rect.width)[0]).indexOf("PROF");
+		assert.ok(tabX >= 0);
+		nav.component.handleMouse({ type: "click", button: "left", x: tabX, y: 0, width: 50, height: 3 });
+		const scrollBox = () => layout().find(box => typeof box.component.getContentWidth === "function");
+		const rows = (): string[] => {
+			const { component, rect } = scrollBox();
+			return component.render(50).slice(component.scrollTop, component.scrollTop + rect.height);
+		};
+		const row = (label: string) => rows().findIndex(line => stripAnsi(line).includes(label));
+		const mouse = (type: string, y: number, button = type === "click" ? "left" : "none", wheelDelta = 0) => {
+			const { component, rect } = scrollBox();
+			return component.handleMouse({ type, button, x: 4, y, screenX: rect.x + 4, screenY: rect.y + y, width: 50, height: rect.height, wheelDelta });
+		};
+		const label = "↻ Refresh local", hint = "Run /gentle:usage to fetch";
+		const notices = [...ui.notices], entries = [...ctx.sessionManager.getEntries()], officialBefore = officialReads;
+		assert.equal(row(label), -1, "a same-named prompt template is not an extension command");
+		listed = "extension";
+		assert.equal(row(label), -1, "an unrelated extension with the same command name does not own the local action");
+		assert.deepEqual([keyReads, localReads, officialReads, sentMessages.length], [0, 0, officialBefore, 0]);
+		assert.deepEqual(ui.notices, notices);
+		assert.deepEqual(ctx.sessionManager.getEntries(), entries);
+		installQuotas();
+		await fire(local.handlers, "session_start", ctx);
+		assert.ok(commands.has(command), "the fixture dispatches to the opt-in extension's actual command");
+		const actionY = row(label);
+		assert.ok(actionY >= 0, "making the opt-in command available invalidates the warm PROFILE frame");
+		assert.equal(actionY, row(hint) + 1);
+		assert.equal(rows().filter(line => stripAnsi(line).includes(label)).length, 1);
+		assert.match(rows()[actionY], /\x1b\[35m↻ Refresh local/);
+		assert.equal(mouse("move", actionY)?.handled, true);
+		assert.match(rows()[actionY], /\x1b\[33m↻ Refresh local/);
+		mouse("click", actionY, "right");
+		mouse("click", row("QUOTAS"));
+		assert.equal(row(label), -1);
+		assert.equal(row(hint), -1);
+		mouse("click", row("QUOTAS"));
+		assert.equal(row(label), actionY);
+		assert.match(rows()[actionY], /\x1b\[35m↻ Refresh local/);
+		await settle();
+		assert.deepEqual([keyReads, localReads, officialReads, sentMessages.length], [0, 0, officialBefore, 0]);
+		assert.deepEqual(ui.notices, notices);
+		assert.deepEqual(ctx.sessionManager.getEntries(), entries);
+
+		now += 5 * 60_000 + 1_000;
+		assert.equal(mouse("click", row(hint))?.handled, true);
+		await settle();
+		assert.deepEqual([keyReads, localReads, officialReads], [0, 0, officialBefore + 1]);
+		assert.equal(mouse("wheel", actionY, "none", 2)?.handled, true);
+		const scrolledY = row(label);
+		assert.equal(scrolledY, actionY - 2, "scroll remaps the action by two visible rows");
+		assert.equal(mouse("click", scrolledY)?.handled, true);
+		assert.deepEqual([keyReads, localReads, officialReads], [1, 1, officialBefore + 1]);
+		await commands.get(command)!.handler("", ctx);
+		assert.deepEqual(ui.notices, [...notices, "A local quota refresh is already running."]);
+		pendingListing.resolve(); await settle();
+		assert.deepEqual(ui.notices, [...notices, "A local quota refresh is already running.", "No local quota accounts match this session's models."]);
+		const { component, rect } = scrollBox();
+		listed = undefined;
+		component.handleMouse({ type: "click", button: "left", x: 4, y: scrolledY, width: 50, height: rect.height });
+		assert.deepEqual([keyReads, localReads, officialReads], [1, 1, officialBefore + 1], "even a stale painted action cannot dispatch after availability is lost");
+		assert.deepEqual(sentMessages, [], "the command text is neither sent nor queued as a user message");
+		assert.deepEqual(ctx.sessionManager.getEntries(), entries);
+		assert.equal(row(label), -1, "availability loss invalidates the cached action");
+		assert.ok(row(hint) >= 0);
+	} finally { pendingListing.resolve(); await fire(local.handlers, "session_shutdown", ctx); footer.dispose(); await fire(handlers, "session_shutdown", ctx); }
+});
+
 test("PROFILE profile-card body clicks request the profiles modal, header clicks do not", async t => {
 	const home = scopedDoubleEscCancelConfigHome(t);
 	writeVisualSettings({ ...DEFAULT_VISUAL_SETTINGS, surface: "tinted", density: "compact" }, { gentlePiConfigHome: home });
