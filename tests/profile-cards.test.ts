@@ -21,7 +21,7 @@ const full: ProfileCardsSnapshot = {
 };
 
 test("profile card frames align headers and groups for every collapse combination and empty state", () => {
-	const ids: ProfileCardId[] = ["profile", "model", "quotas", "routing"];
+	const ids: ProfileCardId[] = ["profile", "model", "routing", "quotas"];
 	for (const snapshot of [full, { routing: [] }]) for (const density of ["comfortable", "compact", "minimal"] as const) for (const width of [12, 16, 30, 60]) for (let mask = 0; mask < 16; mask++) {
 		const collapsed = new Set(ids.filter((_id, index) => mask & (1 << index)));
 		const frame = buildProfileCards(snapshot, theme, width, density, { collapsed });
@@ -56,9 +56,9 @@ test("profile cards spend the full useful width on long identity and routing tex
 		// letter or space — in the same right-edge column.
 		const model = truncateToWidth(id, width - 2 - visibleWidth(role) - 3 - 2, "…");
 		const marker = " ";
-		assert.equal(rows[groups[3].start + 1], fitted(`${paint.fg("text", role)}${paint.fg("muted", " → ")}${paint.fg("accent", model)}${marker}${marker}`));
+		assert.equal(rows[groups[2].start + 1], fitted(`${paint.fg("text", role)}${paint.fg("muted", " → ")}${paint.fg("accent", model)}${marker}${marker}`));
 		assert.ok(rows.every(row => visibleWidth(row) <= width));
-		if (width >= 20) assert.equal(plain([rows[groups[3].start + 2]])[0].trimEnd(), "  worker  → short", "shorter role is padded to the same column");
+		if (width >= 20) assert.equal(plain([rows[groups[2].start + 2]])[0].trimEnd(), "  worker  → short", "shorter role is padded to the same column");
 	}
 });
 
@@ -86,7 +86,8 @@ test("PROFILE quotas align responsive left-style gauges and preserve percentages
 			{ name: "bad", limitReached: false, windows: [{ label: "", usedPercent: NaN, windowSeconds: null, resetAt: null }, { label: "", usedPercent: Infinity, windowSeconds: null, resetAt: null }] },
 		] }] };
 		const frame = buildProfileCards(snapshot, paint, width, "compact");
-		const body = frame.rows.slice(frame.groups[2].start + 1, frame.groups[2].end);
+		const quotasGroup = frame.groups[frame.headers.findIndex(header => header.id === "quotas")];
+		const body = frame.rows.slice(quotasGroup.start + 1, quotasGroup.end);
 		const room = width - 2;
 		const windowRoom = width - 4;
 		const resetWidth = "1h 0m".length;
@@ -175,7 +176,8 @@ test("PROFILE routing rows append the effort letter in a distinct color at the r
 	// that adds visible prefix text would inflate the row width and trip the
 	// outer clip, hiding the very marker this test checks.
 	const themed = buildProfileCards(snapshot, { fg: (role, text) => `\u001b[9${role.length}m${text}\u001b[39m` }, 60);
-	const themedBody = themed.rows.slice(themed.groups[3].start + 1, themed.groups[3].end);
+	const themedRouting = themed.groups[themed.headers.findIndex(header => header.id === "routing")];
+	const themedBody = themed.rows.slice(themedRouting.start + 1, themedRouting.end);
 	const tail = (row: string) => row.trimEnd();
 	// The letter carries its own ANSI role (role.length 7 = "warning"),
 	// distinct from the text/muted/accent inks on the same row.
@@ -213,7 +215,7 @@ test("PROFILE routing aligns arrows and model starts in display cells", () => {
 	] };
 	for (const width of [16, 28, 44]) {
 		const frame = buildProfileCards(snapshot, theme, width, "compact");
-		const group = frame.groups.at(-1)!;
+		const group = frame.groups[frame.headers.findIndex(header => header.id === "routing")];
 		const lines = frame.rows.slice(group.start + 1, group.end);
 		const modelColumns = lines.map(line => visibleWidth(line.split(" → ")[0]) + 3);
 		assert.equal(new Set(modelColumns).size, 1, `${width} columns: every model starts in the same cell`);
