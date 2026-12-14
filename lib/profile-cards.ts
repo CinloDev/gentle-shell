@@ -269,13 +269,13 @@ export function buildProfileCards(snapshot: ProfileCardsSnapshot, theme: Profile
 		for (let row = profileHeader + 1; row < frame.rows.length; row++) frame.entries.push({ id: "open-profiles", row });
 	}
 	card("model", "Model", "", modelBody);
+	card("routing", "Routing", `${snapshot.routing.length}`, routingBody);
 	card("quotas", "Quotas", "", quotaBody);
 	if (!state.collapsed?.has("quotas")) {
 		const bodyStart = frame.headers[frame.headers.length - 1].row + 1;
 		if (quotaHint) frame.actions.push({ id: "fetch-quotas", row: bodyStart });
 		if (snapshot.localQuotaRefreshAvailable) frame.actions.push({ id: "refresh-local-quotas", row: bodyStart + localRefreshOffset });
 	}
-	card("routing", "Routing", `${snapshot.routing.length}`, routingBody);
 	return frame;
 }
 

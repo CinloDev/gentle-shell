@@ -912,7 +912,7 @@ test("PROFILE quotas repaint cached providers at identical timestamps without fe
 		const baseline = fetches;
 		select("PROF");
 		assert.match(text(), /Run \/gentle:usage to fetch/);
-		assert.match(text(), /PROFILE[\s\S]*MODEL[\s\S]*QUOTAS[\s\S]*ROUTING/);
+		assert.match(text(), /PROFILE[\s\S]*MODEL[\s\S]*ROUTING[\s\S]*QUOTAS/);
 		await response(25);
 		assert.match(text(), /openai-codex[\s\S]*codex\s+5h\s+[▰▱]+\s+75% 1h 0m/);
 		const before = renders;
@@ -1097,7 +1097,7 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		await refresh.handler("", ctx);
 		assert.ok(renders > rendersAtRefresh);
 		const partial = profile();
-		assert.match(partial, /ecpa · fixture\/gpt-5\.5[\s\S]*QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*53%[\s\S]*Codex · partial · just now\s+% left[\s\S]*5h\s+[▰▱]+\s+1% 1h 3m[\s\S]*week\s+[▰▱]+\s+66%[\s\S]*ROUTING/);
+		assert.match(partial, /ecpa · fixture\/gpt-5\.5[\s\S]*ROUTING[\s\S]*QUOTAS[\s\S]*openai-codex · updated just now[\s\S]*53%[\s\S]*Codex · partial · just now\s+% left[\s\S]*5h\s+[▰▱]+\s+1% 1h 3m[\s\S]*week\s+[▰▱]+\s+66%/);
 		assert.equal(ui.notices.at(-1), "Refreshed real local quotas in PROFILE → QUOTAS: Codex 1 account (partial: some readings were omitted).");
 		assert.doesNotMatch(partial, /fixture-account|fixture-management-key|private relay|\b18%/);
 		localMode = "healthy";
@@ -1106,7 +1106,8 @@ test("local quota preview and local Codex quota refresh stay below live rows in 
 		// Both fixture credentials expose the single model prefix `fixture`, so both are headed by it.
 		assert.match(healthy, /Codex · just now\s+% left[\s\S]*fixture\s+5h\s+[▰▱]+\s+18%[\s\S]*fixture\s+5h\s+[▰▱]+\s+18%/);
 		assert.doesNotMatch(healthy, /partial|\b1%/, "a successful refresh at the same clock time replaces the partial display");
-		assert.equal(healthy.split("ROUTING")[1].trimEnd(), ecpaBefore.split("ROUTING")[1].trimEnd());
+		const routingRows = (text: string) => text.slice(text.indexOf("ROUTING"), text.indexOf("QUOTAS")).trimEnd();
+		assert.equal(routingRows(healthy), routingRows(ecpaBefore), "quota refresh leaves the routing card unchanged");
 		localMode = "unavailable";
 		await refresh.handler("", ctx);
 		assert.equal(profile(), healthy, "a live failure keeps the last good display");
@@ -1402,6 +1403,10 @@ test("PROFILE local refresh follows command availability and clicks the real han
 			return component.handleMouse({ type, button, x: 4, y, screenX: rect.x + 4, screenY: rect.y + y, width: 50, height: rect.height, wheelDelta });
 		};
 		const label = "↻ Refresh local", hint = "Run /gentle:usage to fetch";
+		assert.equal(row(hint), -1, "quotas are below the initial viewport when routing is long");
+		assert.equal(mouse("wheel", 4, "none", 50)?.handled, true);
+		assert.ok(scrollBox().component.scrollTop > 0);
+		assert.ok(row(hint) >= 0, "scroll reaches the quota card below routing");
 		const notices = [...ui.notices], entries = [...ctx.sessionManager.getEntries()], officialBefore = officialReads;
 		assert.equal(row(label), -1, "a same-named prompt template is not an extension command");
 		listed = "extension";
@@ -1424,8 +1429,9 @@ test("PROFILE local refresh follows command availability and clicks the real han
 		assert.equal(row(label), -1);
 		assert.equal(row(hint), -1);
 		mouse("click", row("QUOTAS"));
-		assert.equal(row(label), actionY);
-		assert.match(rows()[actionY], /\x1b\[35m↻ Refresh local/);
+		if (row(label) < 0) assert.equal(mouse("wheel", 4, "none", 50)?.handled, true);
+		assert.ok(row(label) >= 0);
+		assert.match(rows()[row(label)], /\x1b\[35m↻ Refresh local/);
 		await settle();
 		assert.deepEqual([keyReads, localReads, officialReads, sentMessages.length], [0, 0, officialBefore, 0]);
 		assert.deepEqual(ui.notices, notices);
@@ -1435,9 +1441,10 @@ test("PROFILE local refresh follows command availability and clicks the real han
 		assert.equal(mouse("click", row(hint))?.handled, true);
 		await settle();
 		assert.deepEqual([keyReads, localReads, officialReads], [0, 0, officialBefore + 1]);
-		assert.equal(mouse("wheel", actionY, "none", 2)?.handled, true);
 		const scrolledY = row(label);
-		assert.equal(scrolledY, actionY - 2, "scroll remaps the action by two visible rows");
+		const { component: quotaScroll } = scrollBox();
+		assert.ok(quotaScroll.scrollTop > 0);
+		assert.equal(scrolledY + quotaScroll.scrollTop, quotaScroll.render(50).findIndex((line: string) => stripAnsi(line).includes(label)), "scroll remaps the action to its visible row");
 		assert.equal(mouse("click", scrolledY)?.handled, true);
 		assert.deepEqual([keyReads, localReads, officialReads], [1, 1, officialBefore + 1]);
 		await commands.get(command)!.handler("", ctx);
@@ -1627,8 +1634,8 @@ test("PROFILE follows MAIN spacing across surfaces, styles and live densities", 
 					select("PROF");
 					const rows: string[] = scroll().render(50);
 					assert.equal(gapBefore(rows, "MODEL"), mainGap, `${surface}/${style}/${density}: PROFILE → MODEL matches MAIN`);
-					assert.equal(gapBefore(rows, "QUOTAS"), mainGap, `${surface}/${style}/${density}: MODEL → QUOTAS matches MAIN`);
-					assert.equal(gapBefore(rows, "ROUTING"), mainGap, `${surface}/${style}/${density}: QUOTAS → ROUTING matches MAIN`);
+					assert.equal(gapBefore(rows, "QUOTAS"), mainGap, `${surface}/${style}/${density}: ROUTING → QUOTAS matches MAIN`);
+					assert.equal(gapBefore(rows, "ROUTING"), mainGap, `${surface}/${style}/${density}: MODEL → ROUTING matches MAIN`);
 					assert.ok(rows.every(row => visibleWidth(row) <= 50), "clipped to rail width");
 					assert.match(rows.map(stripAnsi).join("\n"), /team \(session\)[\s\S]*45%[\s\S]*No routing rows/);
 					if (surface === "tinted") assert.ok(rows.every(row => row.includes("\x1b[44m")), "content, gaps and fill keep panel paint");
