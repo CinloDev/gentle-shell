@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import startup, { isPiCliSubcommandInvocation, readBannerConfig, readGitBranch, rosePulseTicks } from "../extensions/startup-banner.ts";
 import { setBundledInstallForTesting } from "../lib/gentle-shell-bundled.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { InteractiveMode, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Container, Spacer, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { stripAnsi } from "../lib/terminal-theme.ts";
 
 // The banner reads process.env directly; a suite launched from a delegated
@@ -238,7 +238,7 @@ test("animation modes retain banner lifetime policy, final artwork and approxima
 });
 
 for (const savedLegacyBanner of [false, true]) {
-	test(`the stock fullscreen header shows Neko and inline details without flags (legacy config: ${savedLegacyBanner})`, async (t) => {
+	test(`the stock fullscreen header routes native resources into a separate Inventory (legacy config: ${savedLegacyBanner})`, async (t) => {
 		const home = mkdtempSync(join(tmpdir(), "gp-banner-neko-"));
 		const previousHome = process.env.GENTLE_PI_CONFIG_HOME;
 		const argv = process.argv;
@@ -263,17 +263,59 @@ for (const savedLegacyBanner of [false, true]) {
 		t.mock.timers.enable({ apis: ["setTimeout"] });
 		const intervals = t.mock.method(globalThis, "setInterval", () => ({}));
 		type Start = (event: unknown, ctx: unknown) => Promise<void>;
-		type Header = {
-			render(width: number): string[];
-			dispose?(): void;
-			handleMouse?(event: unknown): unknown;
-		};
+		type Header = Component & { dispose?(): void };
 		let start: Start;
 		let shutdown: () => void;
 		let header: Header;
 		let installs = 0;
 		const renders = new EventEmitter();
 		const commands: string[] = [];
+		class NativeSection extends Text { setExpanded() {} }
+		const headers = new Container();
+		const resources = new Container();
+		const chat = new Container();
+		const document = new Container();
+		for (const child of [headers, resources, chat]) document.addChild(child);
+		chat.addChild(new Text("Warning: runtime notice", 0, 0));
+		const tui = { mode: "fullscreen", terminal, [Symbol.for("@earendil-works/pi-tui/viewport")]: true, children: [document], requestRender: () => renders.emit("render") };
+		const listings = ["[Context]\n  AGENTS.md", "[Skills]\n  fixture-skill", "[Prompts]\n  /fixture-prompt", "[Extensions]\n  fixture-extension.ts"];
+		const listing = new NativeSection(listings[0], 0, 0);
+		resources.addChild(new Spacer(1));
+		for (const [index, text] of listings.entries()) {
+			resources.addChild(index === 0 ? listing : new NativeSection(text, 0, 0));
+			resources.addChild(new Spacer(1));
+		}
+		// Build warnings through Pi itself: even its “[Skill warnings]” block
+		// can contain real resource errors and must then remain entirely native.
+		const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+		const { theme, initTheme } = await import(new URL("./modes/interactive/theme/theme.js", sdk).href);
+		initTheme("dark");
+		let mixed = false;
+		const nativeDiagnostics = new Container();
+		const nativeMode = InteractiveMode.prototype as unknown as {
+			showLoadedResources(this: object, options: object): void;
+			formatDiagnostics(this: object, diagnostics: readonly object[], sources: Map<unknown, unknown>): string;
+			showPackageUpdateNotification(this: object, packages: string[]): void;
+		};
+		nativeMode.showLoadedResources.call({
+			loadedResourcesContainer: nativeDiagnostics,
+			shouldShowStartupDetails: () => false,
+			session: {
+				resourceLoader: {
+					getSkills: () => ({ skills: [], diagnostics: [{ type: "warning", message: "collision" }] }),
+					getPrompts: () => ({ prompts: [], diagnostics: [] }),
+					getThemes: () => ({ themes: [], diagnostics: [] }),
+					getExtensions: () => ({ extensions: [], errors: [] }),
+				},
+				extensionRunner: { getCommandDiagnostics: () => [], getShortcutDiagnostics: () => [] },
+			},
+			getBuiltInCommandConflictDiagnostics: () => [],
+			formatDiagnostics(diagnostics: readonly object[], sources: Map<unknown, unknown>) {
+				return nativeMode.formatDiagnostics.call({}, mixed ? [...diagnostics, { type: "error", message: "genuine error" }] : diagnostics, sources);
+			},
+		}, { showDiagnosticsWhenQuiet: true });
+		const [warning] = nativeDiagnostics.children;
+		for (const child of nativeDiagnostics.children) resources.addChild(child);
 		startup({
 			on: (name: string, handler: Start) => {
 				if (name === "session_start") start = handler;
@@ -291,38 +333,161 @@ for (const savedLegacyBanner of [false, true]) {
 			ui: {
 				setHeader(factory: (tui: unknown, theme: unknown) => Header) {
 					header?.dispose?.();
-					header = factory({ mode: "fullscreen", terminal, requestRender: () => renders.emit("render") }, { fg: (_role: string, text: string) => text });
+					header = factory(tui, theme);
+					headers.clear();
+					headers.addChild(header);
 					installs++;
 				},
 			},
 		};
 		const width = 160;
+		const nativeWarningRows = nativeDiagnostics.render(width);
 		await start!({ reason: "startup" }, ctx);
 		t.mock.timers.tick(50);
 		assert.equal(installs, 1);
-		const closed = header!.render(width).map(stripAnsi);
-		if (!closed.length) {
-			await once(renders, "render", { signal: AbortSignal.timeout(2000) });
-			closed.push(...header!.render(width).map(stripAnsi));
-		}
+		if (!header!.render(width).length) await once(renders, "render", { signal: AbortSignal.timeout(2000) });
+		const painted = () => document.render(width).map((line) => stripAnsi(line).trimEnd());
+		const click = (lines: string[], label: string) => {
+			const y = lines.findIndex((line) => line.includes(label));
+			assert.notEqual(y, -1, label);
+			const x = lines[y].search(/[▸▾]/u);
+			assert.deepEqual(header!.handleMouse?.({ type: "click", button: "left", x, y, screenX: x, screenY: y, width,
+				height: lines.findIndex((line) => line.includes("▾ Warnings")), shift: false, alt: false, ctrl: false }), { handled: true, render: true });
+			return painted();
+		};
+		const closed = painted();
 		assert.match(closed.join("\n"), /Neko-pi/);
-		const y = closed.findIndex((line) => line.includes("▸ Startup details"));
-		assert.notEqual(y, -1);
-		assert.doesNotMatch(closed.join("\n"), /fixture-skill|Gentle Shell ✿/);
-		assert.equal(closed.at(-1)?.trim(), "Tip: run /gentle:guide for a guided tour of Gentle Shell");
-		assert.deepEqual(header!.handleMouse?.({ type: "click", button: "left", x: closed[y].indexOf("▸"), y, width, height: closed.length }),
-			{ handled: true, render: true });
-		const open = header!.render(width).map(stripAnsi).join("\n");
-		assert.match(open, /▾ Startup details/);
-		assert.match(open, /Skills \(1\)\s+\/fixture-skill/);
+		assert.deepEqual(closed.filter((line) => /[▸▾]/u.test(line) && /details|Inventory|Updates:/.test(line)).map((line) => line.trim()),
+			["▸ Session details", "▸ Inventory · 0 tools · 1 skill"]);
+		assert.doesNotMatch(closed.join("\n"), /Startup details|fixture-skill|Gentle Shell ✿/);
+		const nativeLabels = /\[(Context|Skills|Prompts|Extensions)\]/;
+		const notice = /▾ Warnings\n\[Skill warnings\]\n  collision/;
+		assert.match(closed.join("\n"), notice);
+		const warningStart = closed.indexOf("[Skill warnings]");
+		assert.deepEqual(document.render(width).slice(warningStart, warningStart + nativeWarningRows.length), nativeWarningRows,
+			"the original styled rows and spacer are unchanged");
+		assert.doesNotMatch(closed.join("\n"), nativeLabels);
+		assert.equal(closed[closed.findIndex((line) => line.includes("▾ Warnings")) - 1].trim(), "Tip: run /gentle:guide for a guided tour of Gentle Shell");
+		const clickWarning = (lines: string[], marker: string) => {
+			const y = lines.findIndex((line) => line.includes(`${marker} Warnings`));
+			assert.notEqual(y, -1, marker);
+			const x = lines[y].indexOf(marker);
+			assert.ok(document.handleMouse({ type: "click", button: "left", x, y, screenX: x, screenY: y, width, height: lines.length,
+				shift: false, alt: false, ctrl: false })?.render);
+			return painted();
+		};
+		const folded = clickWarning(closed, "▾");
+		assert.match(folded.join("\n"), /▸ Warnings\nWarning: runtime notice/);
+		assert.doesNotMatch(folded.join("\n"), /\[Skill warnings\]|collision/);
+		mixed = true;
+		warning.invalidate?.();
+		assert.match(painted().join("\n"), /\[Skill warnings\]\n  collision\n  genuine error\n\nWarning: runtime notice/);
+		assert.doesNotMatch(painted().join("\n"), /[▸▾] Warnings/);
+		mixed = false;
+		warning.invalidate?.();
+		assert.deepEqual(clickWarning(painted(), "▸"), closed);
+		const sessionOnly = click(closed, "▸ Session details");
+		assert.ok(sessionOnly.some((line) => line.trim() === `path ${home}`));
+		assert.match(sessionOnly.join("\n"), /▾ Session details[\s\S]*▸ Inventory/);
+		assert.doesNotMatch(sessionOnly.join("\n"), nativeLabels);
+		assert.match(sessionOnly.join("\n"), notice);
+		const both = click(sessionOnly, "▸ Inventory");
+		assert.match(both.join("\n"), /▾ Session details[\s\S]*▾ Inventory/);
+		const foldedWithBothOpen = clickWarning(both, "▾");
+		assert.match(foldedWithBothOpen.join("\n"), /▾ Session details[\s\S]*▾ Inventory[\s\S]*▸ Warnings/);
+		assert.deepEqual(clickWarning(foldedWithBothOpen, "▸"), both);
+		const inventoryOnly = click(both, "▾ Session details");
+		assert.match(inventoryOnly.join("\n"), /▸ Session details[\s\S]*▾ Inventory/);
+		assert.ok(!inventoryOnly.some((line) => line.trim() === `path ${home}`));
+		for (const pair of listings) {
+			const [label, entry] = pair.split("\n");
+			for (const lines of [both, inventoryOnly]) {
+				assert.equal(lines.filter((line) => line.trim() === label).length, 1, label);
+				const index = lines.findIndex((line) => line.trim() === label);
+				assert.ok(index > lines.findIndex((line) => line.includes("▾ Inventory")) && index < lines.indexOf("[Skill warnings]"));
+				assert.equal(lines[index + 1].trim(), entry.trim());
+			}
+		}
+		assert.match(inventoryOnly.join("\n"), notice);
+		assert.doesNotMatch(inventoryOnly.join("\n"), /Context files|Skills \(\d+\)|Prompt templates|Commands \(\d+\)/);
+		assert.deepEqual(click(inventoryOnly, "▾ Inventory"), closed);
+		click(closed, "▸ Inventory"); // Preserve the existing resize and fallback checks with Inventory open.
+		assert.equal(Object.hasOwn(listing, "render"), false);
+		const updates = ["fixture-npm", "@fixture/package", "fixture-git"];
+		const appendUpdateNotice = () => nativeMode.showPackageUpdateNotification.call({ chatContainer: chat, ui: tui }, updates);
+		appendUpdateNotice();
+		const stockUpdate = chat.render(width).slice(1);
+		const updateText = chat.children.at(-2)!;
+		const updateLabel = "Updates: 3 packages available";
+		const openUpdates = painted();
+		const updatesY = openUpdates.findIndex((line) => line.trim() === `▾ ${updateLabel}`);
+		assert.notEqual(updatesY, -1, "Pi's first update notice is open by default");
+		assert.deepEqual(document.render(width).slice(updatesY - 2).filter((_, index) => index !== 2), stockUpdate);
+		const pressUpdate = (lines: string[], marker: string) => {
+			const y = lines.findIndex((line) => line.trim() === `${marker} ${updateLabel}`);
+			assert.notEqual(y, -1);
+			const x = lines[y].indexOf(marker);
+			const press = document.handleMouse({ type: "press", button: "left", x, y, screenX: x, screenY: y, width, height: lines.length,
+				shift: false, alt: false, ctrl: false });
+			assert.equal(press?.target.component, updateText, "the native renderer retains the notice component as its press target");
+			return updateText.handleMouse?.({ type: "click", button: "left", x: 0, y: 0, screenX: x, screenY: y,
+				width: press!.target.width, height: press!.target.height, shift: false, alt: false, ctrl: false });
+		};
+		assert.deepEqual(pressUpdate(openUpdates, "▾"), { handled: true, render: true });
+		const closedUpdates = painted();
+		assert.match(closedUpdates.join("\n"), /▸ Updates: 3 packages available/);
+		assert.match(closedUpdates.join("\n"), /▾ Inventory[\s\S]*▾ Warnings[\s\S]*Warning: runtime notice/);
+		assert.doesNotMatch(closedUpdates.join("\n"), /fixture-npm|fixture-git|pi update --extensions/);
+		assert.deepEqual(pressUpdate(closedUpdates, "▸"), { handled: true, render: true });
+		assert.deepEqual(painted(), openUpdates);
+		assert.deepEqual(pressUpdate(openUpdates, "▾"), { handled: true, render: true });
 		terminal.rows = 10;
 		assert.deepEqual(header!.render(width), []);
+		assert.equal(painted().filter((line) => line === "[Context]").length, 1, "inaccessible header leaves native listing alone");
+		assert.match(painted().join("\n"), /Package Updates Available[\s\S]*pi update --extensions/);
+		assert.doesNotMatch(painted().join("\n"), /[▸▾] Updates:/);
+		assert.equal(Object.hasOwn(updateText, "handleMouse"), false);
 		terminal.rows = 50;
+		assert.equal(painted().filter((line) => line.trim() === "[Context]").length, 1, "resizing back routes once again");
+		tui.mode = "regular";
+		assert.equal(painted().filter((line) => line === "[Context]").length, 1, "switching renderer restores stock routing");
+		assert.match(painted().join("\n"), /\[Skill warnings\]\n  collision/);
+		assert.match(painted().join("\n"), /Package Updates Available[\s\S]*pi update --extensions/);
+		assert.doesNotMatch(painted().join("\n"), /[▸▾] (?:Warnings|Updates:)/);
+		assert.equal(Object.hasOwn(updateText, "handleMouse"), false);
+		tui.mode = "fullscreen";
+		const bottomBorder = chat.children.at(-1)!;
+		chat.removeChild(bottomBorder);
+		assert.match(painted().join("\n"), /Package Updates Available[\s\S]*pi update --extensions/);
+		assert.doesNotMatch(painted().join("\n"), /[▸▾] Updates:/);
+		chat.addChild(bottomBorder);
+		const extra = new Text("new native notice", 0, 0);
+		resources.addChild(extra);
+		assert.equal(painted().filter((line) => line === "[Context]").length, 1, "a changed resource tree falls back to stock");
+		resources.removeChild(extra);
 		await start!({ reason: "reload" }, ctx);
 		t.mock.timers.tick(50);
 		assert.equal(installs, 2, "reload replaces the header once");
 		if (!header!.render(width).length) await once(renders, "render", { signal: AbortSignal.timeout(2000) });
-		assert.match(header!.render(width).map(stripAnsi).join("\n"), /▸ Startup details/, "reload resets the disclosure");
+		assert.match(painted().join("\n"), /▸ Session details[\s\S]*▸ Inventory/, "reload resets both disclosures");
+		assert.match(painted().join("\n"), notice, "reload leaves native warnings open");
+		assert.match(painted().join("\n"), /Package Updates Available[\s\S]*pi update --extensions/);
+		assert.doesNotMatch(painted().join("\n"), /\[Context\]|[▸▾] Updates:/);
+		assert.equal(Object.hasOwn(updateText, "handleMouse"), false);
+		process.argv.push("--verbose");
+		await start!({ reason: "reload" }, ctx);
+		t.mock.timers.tick(50);
+		if (!header!.render(width).length) await once(renders, "render", { signal: AbortSignal.timeout(2000) });
+		const verbose = painted();
+		assert.match(verbose.join("\n"), /▸ Session details/);
+		assert.match(verbose.join("\n"), /\[Skill warnings\]\n  collision/);
+		assert.match(verbose.join("\n"), /Package Updates Available[\s\S]*pi update --extensions/);
+		assert.doesNotMatch(verbose.join("\n"), /[▸▾] (?:Inventory|Warnings|Updates:)|Context files|Prompt templates/);
+		assert.equal(verbose.filter((line) => line === "[Context]").length, 1, "verbose keeps the native listing");
+		shutdown!();
+		assert.equal(Object.hasOwn(document, "render"), false, "disposal leaves no document wrapper behind");
+		assert.equal(Object.hasOwn(warning, "handleMouse"), false, "disposal leaves no warning mouse wrapper behind");
+		assert.equal(painted().filter((line) => line === "[Context]").length, 1);
 		assert.equal(intervals.mock.callCount(), 0, "fullscreen does not start the legacy animation");
 		assert.deepEqual(commands, ["gentle:banner", "gentle:toggle-rose", "gentle:toggle-text-logo", "gentle:banner-color"]);
 		if (savedLegacyBanner) assert.equal(readFileSync(bannerPath, "utf8"), legacyConfig);

@@ -67,9 +67,9 @@ const mouse = (header, lines, width, x, y, type, overrides = {}) => header.handl
   type, button: type === 'wheel' ? 'none' : 'left', x, y, screenX: x, screenY: y + 3,
   width, height: lines.length, shift: false, alt: false, ctrl: false, ...overrides,
 });
-function disclosure(lines) {
-  const y = lines.findIndex((line) => /[▸▾] Startup details/.test(plain(line)));
-  assert.notEqual(y, -1, 'the native header has a disclosure row');
+function disclosure(lines, title = 'Session details') {
+  const y = lines.findIndex((line) => new RegExp(`[▸▾] ${title}`).test(plain(line)));
+  assert.notEqual(y, -1, `the native header has a ${title} disclosure row`);
   return [plain(lines[y]).search(/[▸▾]/u), y];
 }
 
@@ -101,10 +101,34 @@ await test('native startup header centers static art and reports real project, s
   assert.ok(visible.includes(`Startup snapshot · v${VERSION}`));
   assert.match(visible, /real-project\s+branch local\/real-branch/);
   assert.match(visible, /profile studio\s+model model-one\s+effort high/);
-  assert.match(visible, /▸ Startup details.*1 tool · 1 skill/);
+  assert.match(visible, /▸ Session details\s*▸ Inventory · 1 tool · 1 skill/);
+  assert.doesNotMatch(visible, /Startup details/);
   assert.ok(visible.indexOf('Neko-pi') < visible.indexOf('real-project'));
   assert.doesNotMatch(visible, /actual-(tool|command|skill)|Prompt ready|Quotas:/);
+  const closedRows = lines.map((line) => plain(line).trim());
+  assert.deepEqual(mouse(app.header, lines, 180, ...disclosure(lines), 'click'), { handled: true, render: true });
+  const open = app.header.render(180);
+  const detailRows = open.slice(disclosure(open)[1] + 1).map((line) => plain(line).trim());
+  for (const detail of [`path ${cwd}`, 'model ID actual-provider/nested/model-one']) {
+    assert.ok(!closedRows.includes(detail), `${detail} is hidden when closed`);
+    assert.ok(detailRows.includes(detail), `${detail} is shown when open`);
+  }
+  const fields = [/\bbranch local\/real-branch\b/g, /\bprofile studio\b/g, /\bmodel model-one\b/g, /\beffort high\b/g];
+  assert.deepEqual(fields.map((field) => [...screen(open).matchAll(field)].length), [1, 1, 1, 1],
+    'branch, profile, compact model and effort each appear once when open');
   assert.equal(readFileSync(profileFile, 'utf8'), profile);
+});
+
+await test('Session details omit a full model ID identical to the compact model', async (t) => {
+  const { root } = fixture(t);
+  const { header } = await start({ cwd: root, model: { id: 'standalone-model' } });
+  const width = 127;
+  const closed = header.render(width);
+  assert.deepEqual(mouse(header, closed, width, ...disclosure(closed), 'click'), { handled: true, render: true });
+  const open = screen(header.render(width));
+  assert.match(open, /▾ Session details/);
+  assert.match(open, /\bmodel standalone-model\b/);
+  assert.doesNotMatch(open, /\bmodel ID\b/);
 });
 
 await test('resizing adapts to both width and height; missing context is honest', async (t) => {
@@ -133,7 +157,7 @@ await test('resizing adapts to both width and height; missing context is honest'
   }
 });
 
-await test('only the native header click toggles the startup details; regular mode is not clickable', async (t) => {
+await test('native header clicks toggle each disclosure independently; regular mode is not clickable', async (t) => {
   const { root } = fixture(t);
   const context = {
     cwd: root, model: { provider: 'real-provider', id: 'model-ns/new-model' }, thinkingLevel: 'medium',
@@ -159,20 +183,25 @@ await test('only the native header click toggles the startup details; regular mo
   assert.doesNotMatch(screen(closed), privateRows);
   assert.deepEqual(mouse(header, closed, width, x, y, 'click'), { handled: true, render: true });
   const open = header.render(width);
-  assert.match(screen(open), /▾ Startup details/);
+  assert.match(screen(open), /▾ Session details/);
   const divider = open[disclosure(open)[1] + 1];
   assert.match(plain(divider), /^  ─+$/);
   assert.equal(visibleWidth(divider), width - 2, 'the divider follows the expanded pane');
   assert.match(divider, /\x1b\[38;2;52;34;48m/);
   assert.ok(!closed.includes(divider), 'the added divider belongs only to the expanded view');
-  const skillsRow = open.find((line) => plain(line).includes('Skills (1)'));
-  assert.match(skillsRow, /\x1b\[38;2;169;199;238mSkills\x1b\[39m/);
-  assert.match(skillsRow, /\x1b\[38;2;167;142;155m\(1\)\x1b\[39m/);
   assert.match(screen(open), /real-provider\/model-ns\/new-model/);
   assert.match(screen(open), /effort\s+medium/);
   assert.ok(screen(open).includes(root));
-  for (const name of ['/real/AGENTS.md', '/actual-skill', '/actual-prompt', '/actual-command', 'actual-tool']) assert.ok(screen(open).includes(name), name);
-  assert.doesNotMatch(screen(open), /not exposed/);
+  assert.doesNotMatch(screen(open), /\/real\/AGENTS\.md|actual-(command|prompt|skill|tool)/);
+  assert.deepEqual(mouse(header, open, width, ...disclosure(open, 'Inventory'), 'click'), { handled: true, render: true });
+  const both = header.render(width);
+  const skillsRow = both.find((line) => plain(line).includes('Skills (1)'));
+  assert.match(skillsRow, /\x1b\[38;2;169;199;238mSkills\x1b\[39m/);
+  assert.match(skillsRow, /\x1b\[38;2;167;142;155m\(1\)\x1b\[39m/);
+  for (const name of [root, '/real/AGENTS.md', '/actual-skill', '/actual-prompt', 'actual-tool']) assert.ok(screen(both).includes(name), name);
+  assert.doesNotMatch(screen(both), /Commands \(\d+\)|\/actual-command|not exposed/);
+  assert.deepEqual(mouse(header, both, width, ...disclosure(both, 'Inventory'), 'click'), { handled: true, render: true });
+  assert.deepEqual(header.render(width), open, 'closing Inventory leaves Session details open');
   assert.deepEqual(mouse(header, open, width, ...disclosure(open), 'click'), { handled: true, render: true });
   assert.deepEqual(header.render(width), closed);
   assert.deepEqual(registered, []);
@@ -183,7 +212,7 @@ await test('only the native header click toggles the startup details; regular mo
 
   const regular = await start(context, { ...inventory, mode: 'regular' });
   const main = regular.header.render(width);
-  assert.doesNotMatch(screen(main), /Startup details|\/neko:startup/);
+  assert.doesNotMatch(screen(main), /Session details|[▸▾] Inventory|\/neko:startup/);
   assert.doesNotMatch(screen(main), privateRows);
   assert.equal(mouse(regular.header, main, width, x, y, 'click'), undefined);
 });
@@ -198,7 +227,7 @@ await test('the open inventory uses pane width and stays reachable when resized 
   }, { tools });
   const width = 127;
   const closed = app.header.render(width);
-  assert.deepEqual(mouse(app.header, closed, width, ...disclosure(closed), 'click'), { handled: true, render: true });
+  assert.deepEqual(mouse(app.header, closed, width, ...disclosure(closed, 'Inventory'), 'click'), { handled: true, render: true });
   const wide = app.header.render(width);
   const toolRow = wide.find((line) => plain(line).includes('tool-00'));
   assert.ok(toolRow && visibleWidth(toolRow) > 90, 'a large category uses the full left pane, not the old 77-column cap');
@@ -206,13 +235,13 @@ await test('the open inventory uses pane width and stays reachable when resized 
   assert.ok(wide.every((line) => visibleWidth(line) <= width));
 
   app.terminal.rows = 24;
-  const tightWidth = visibleWidth('▾ Startup details') + 4;
-  assert.match(screen(app.header.render(tightWidth)), /▾ Startup details/, 'the shared row spends its narrow width on the action first');
+  const tightWidth = visibleWidth('▸ Session details') + 4;
+  assert.match(screen(app.header.render(tightWidth)), /▾ Inventory/, 'the narrow row keeps the Inventory label visible');
   const narrow = 40;
   const first = app.header.render(narrow);
-  const [x, y] = disclosure(first);
+  const [x, y] = disclosure(first, 'Inventory');
   const across = (lines, wheelDelta) => mouse(app.header, lines, narrow, 2, y + 2, 'wheel', { wheelDelta });
-  assert.match(screen(first), /▾ Startup details/);
+  assert.match(screen(first), /▾ Inventory/);
   assert.match(screen(first), /wheel/i);
   assert.match(screen(first), /\/real\/deeply-nested-澄/);
   assert.doesNotMatch(screen(first), /tool-54/);
@@ -249,8 +278,10 @@ await test('an end-anchored transcript keeps the expanded toggle and first detai
   // 180×60 fixture only the end of the header fits above those rows.
   const visibleStart = Math.max(0, open.length - 15);
   const visible = open.slice(visibleStart);
-  assert.match(screen(visible), /▾ Startup details/);
-  assert.match(screen(visible), /model ID unavailable/);
+  assert.match(screen(visible), /▾ Session details/);
+  assert.ok(visible.some((line) => plain(line).trim() === `path ${root}`));
+  assert.match(screen(open), /\bmodel unavailable\b/);
+  assert.doesNotMatch(screen(visible), /\bmodel ID unavailable\b/);
   const [openX, openY] = disclosure(visible);
   assert.deepEqual(mouse(header, open, width, openX, openY + visibleStart, 'click'), { handled: true, render: true });
   assert.deepEqual(header.render(width), closed);

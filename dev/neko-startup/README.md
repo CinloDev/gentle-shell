@@ -1,6 +1,8 @@
 # Neko startup header
 
-In this `develop` build, Gentle Shell's stock startup extension shows Neko and **Startup details** in fullscreen without extra flags or settings changes. The static frame adapts to the available width and height; the summary describes startup, not live session status. Regular mode still uses the classic header, and the banner commands still configure its rose, text logo, and color. Pi's separate startup listings and other extensions' notices are unchanged. If they fill the initial fullscreen viewport on a shorter terminal, scroll the transcript up to reach the header.
+Gentle Shell's stock startup extension shows Neko in fullscreen. **Session details** opens the project path and the full model ID when it differs from the summary. **Inventory** shows the tools and skills counts and, when Pi's startup listing can be folded, opens the original Context, Skills, Prompts, and Extensions sections. Both start closed and open independently. Scroll with the mouse wheel inside a long list. Regular mode still uses the classic header; `--verbose` keeps Pi's original resource listings.
+
+When Pi's startup diagnostic blocks contain only warnings and can be safely folded, **Warnings** starts open and displays the original text in place. **Updates** appears only when Pi reports available package updates. It starts open, with Pi's original list and `pi update --extensions` instruction. Click either row to fold it independently. If the fullscreen header cannot safely display the disclosure, the native notice remains visible. Errors, mixed diagnostic blocks, and runtime notices remain native. On a shorter terminal, scroll the transcript up if notices push the header out of view.
 
 ## Optional checkout-only preview
 
@@ -36,14 +38,14 @@ The unshipped adapter in this directory is for previewing the renderer in isolat
 
    This invocation uses the Pi already available in this checkout (verified with Pi 1.5.2); it doesn't install anything. Configure model access and any profiles you need separately through their usual controls in the opt-in setup. With no model or profile configured, the header shows `model unavailable` and omits the profile. The alternate directories keep your normal settings intact. Other loaded extensions and Pi still have their usual project trust, startup and persistence behavior in the opted-in project. Start from a normal terminal, not an inherited agent/subagent shell.
 
-3. In fullscreen, click **Startup details** below Neko to show or hide the session and resource lists. If the list is long, scroll with the mouse wheel inside it. This row has no keyboard shortcut and isn't shown in regular mode. For Pi's own startup resource listing, add `--verbose`; it overrides `quietStartup`. Duplicate-skill diagnostics, package updates, and existing profile or quota notices remain owned by Pi or their original extensions. This extension doesn't generate or fetch any of them.
+3. In fullscreen, click **Session details** or **Inventory** below Neko. The standalone preview has no stock resource listing with `quietStartup`, so its Inventory shows the available context, templates, skills, and tools from the extension API instead. Neither row has a keyboard shortcut. For Pi's own startup resource listing, add `--verbose`; it overrides `quietStartup`. The preview doesn't intercept warnings, package updates, or profile or quota notices.
 
 To stop opting in, start your normal Pi or Gentle Shell command as before. No registration, global environment changes, or changes to the normal agent directory are required.
 
 ## Focused checks
 
 ```sh
-node --test dev/neko-startup/startup.test.mjs
+node --test dev/neko-startup/startup.test.mjs tests/startup-banner.test.ts
 ```
 
 The original frame comes from `CAT_ANIM_FRAMES[0]` in the personal Neko-pi extension. `lib/neko-startup/frame-zero.ts` ships the ANSI artwork without importing the local animation module. The rest of the header uses the named colors from `design/system.md`, terminal cell spacing, and the terminal's configured monospace font. The native editor and footer retain Pi's own theme.

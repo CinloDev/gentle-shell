@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { resolveAnimationPolicy, type AnimationPolicy } from "../lib/animation-p
 import { PI_SUBCOMMANDS } from "../lib/gentle-shell-launcher.ts";
 import { gentlePiConfigHome } from "../lib/agent-home.ts";
 import { isChildSession } from "../lib/child-session.ts";
-import { createNekoStartupHeader, prepareNekoStartup } from "../lib/neko-startup/neko-startup.ts";
+import { createNekoStartupHeader, prepareNekoStartup, routeNativeStartup } from "../lib/neko-startup/neko-startup.ts";
 
 
 import { BANNER_COLORS, DEFAULT_BANNER_CONFIG, type BannerColor, type BannerConfig } from "../lib/banner-config.ts";
@@ -681,7 +681,8 @@ export default function (pi: ExtensionAPI) {
     // changes are documented to apply on the next session or /reload. Returning
     // early here would leave the editor without a header, so a reload repaints
     // the complete static artwork instead (see the header factory below).
-    const reload = (_event as { reason?: string })?.reason === "reload";
+    const reason = (_event as { reason?: string })?.reason;
+    const reload = reason === "reload";
     if (currentIntroMode() === "skip") return;
 
     // Pi has already started its renderer. Let setHeader schedule the paint;
@@ -784,24 +785,36 @@ export default function (pi: ExtensionAPI) {
           cleanup(); // No legacy stats, animation interval or resize listener.
           let active = true;
           let header: ReturnType<typeof createNekoStartupHeader> | undefined;
+          let resources: ReturnType<typeof routeNativeStartup>;
           const visible = () => pickIntroMode(tui.terminal.rows, tui.terminal.columns) !== "skip";
-          const dispose = () => { active = false; header = undefined; };
+          const dispose = () => {
+            active = false;
+            header = undefined;
+            resources?.dispose();
+            resources = undefined;
+          };
           disposeHeader = dispose;
-          void prepareNekoStartup(pi, ctx).then((snapshot) => {
-            if (!active) return;
-            header = createNekoStartupHeader(tui, snapshot, guideReminder);
-            tui.requestRender();
-          }).catch(dispose);
-          return {
-            render(width) {
-              if (visible()) return header?.render(width) ?? [];
+          const owner = {
+            render(width: number) {
+              if (visible() && header) return header.render(width, header.canDisclose(width) ? resources?.claim(width) : undefined);
               header?.invalidate();
               return [];
             },
             invalidate() { header?.invalidate(); },
-            handleMouse(event) { if (visible()) return header?.handleMouse(event); },
+            handleMouse(event: TuiMouseEvent) {
+              if (visible()) return header?.handleMouse(event);
+            },
             dispose,
           };
+          const nativeDisclosure = !process.argv.includes("--verbose");
+          void prepareNekoStartup(pi, ctx, true).then((snapshot) => {
+            if (!active) return;
+            header = createNekoStartupHeader(tui, snapshot, guideReminder);
+            // setHeader has committed the exact returned component by now.
+            if (nativeDisclosure) resources = routeNativeStartup(tui, owner, theme, reason === "startup");
+            tui.requestRender();
+          }).catch(dispose);
+          return owner;
         }
 
         const palette = BANNER_PALETTES[bannerConfig.color];
