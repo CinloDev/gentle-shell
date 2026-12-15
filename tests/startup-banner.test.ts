@@ -237,8 +237,12 @@ test("animation modes retain banner lifetime policy, final artwork and approxima
 	} finally { shutdown!(); }
 });
 
-for (const savedLegacyBanner of [false, true]) {
-	test(`the stock fullscreen header routes native resources into a separate Inventory (legacy config: ${savedLegacyBanner})`, async (t) => {
+for (const { savedLegacyBanner, lateResources } of [
+	{ savedLegacyBanner: false, lateResources: false },
+	{ savedLegacyBanner: true, lateResources: false },
+	{ savedLegacyBanner: false, lateResources: true },
+]) {
+	test(`the stock fullscreen header routes native resources into a separate Inventory (legacy config: ${savedLegacyBanner}, late resources: ${lateResources})`, async (t) => {
 		const home = mkdtempSync(join(tmpdir(), "gp-banner-neko-"));
 		const previousHome = process.env.GENTLE_PI_CONFIG_HOME;
 		const argv = process.argv;
@@ -280,11 +284,15 @@ for (const savedLegacyBanner of [false, true]) {
 		const tui = { mode: "fullscreen", terminal, [Symbol.for("@earendil-works/pi-tui/viewport")]: true, children: [document], requestRender: () => renders.emit("render") };
 		const listings = ["[Context]\n  AGENTS.md", "[Skills]\n  fixture-skill", "[Prompts]\n  /fixture-prompt", "[Extensions]\n  fixture-extension.ts"];
 		const listing = new NativeSection(listings[0], 0, 0);
-		resources.addChild(new Spacer(1));
-		for (const [index, text] of listings.entries()) {
-			resources.addChild(index === 0 ? listing : new NativeSection(text, 0, 0));
+		const populateResources = () => {
+			resources.clear();
 			resources.addChild(new Spacer(1));
-		}
+			for (const [index, text] of listings.entries()) {
+				resources.addChild(index === 0 ? listing : new NativeSection(text, 0, 0));
+				resources.addChild(new Spacer(1));
+			}
+			for (const child of nativeDiagnostics.children) resources.addChild(child);
+		};
 		// Build warnings through Pi itself: even its “[Skill warnings]” block
 		// can contain real resource errors and must then remain entirely native.
 		const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -315,7 +323,7 @@ for (const savedLegacyBanner of [false, true]) {
 			},
 		}, { showDiagnosticsWhenQuiet: true });
 		const [warning] = nativeDiagnostics.children;
-		for (const child of nativeDiagnostics.children) resources.addChild(child);
+		if (!lateResources) populateResources();
 		startup({
 			on: (name: string, handler: Start) => {
 				if (name === "session_start") start = handler;
@@ -355,6 +363,12 @@ for (const savedLegacyBanner of [false, true]) {
 				height: lines.findIndex((line) => line.includes("▾ Warnings")), shift: false, alt: false, ctrl: false }), { handled: true, render: true });
 			return painted();
 		};
+		if (lateResources) {
+			const empty = painted().join("\n");
+			assert.match(empty, /▸ Session details/);
+			assert.doesNotMatch(empty, /▸ Inventory|\[Context\]|Warnings/);
+			populateResources();
+		}
 		const closed = painted();
 		assert.match(closed.join("\n"), /Neko-pi/);
 		assert.deepEqual(closed.filter((line) => /[▸▾]/u.test(line) && /details|Inventory|Updates:/.test(line)).map((line) => line.trim()),
