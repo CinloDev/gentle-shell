@@ -37,6 +37,7 @@ import { PROFILE_TIER_EVENT } from "../lib/openai-fast-tier.ts";
 import { readSessionProfileBinding, resetSessionProfileBindingsForTesting } from "../lib/session-profile-binding.ts";
 import { discoverDesktopProfilesService } from "../lib/desktop-rpc-profiles.ts";
 import { SESSION_PROFILE_CUSTOM_TYPE } from "../lib/session-profile-persistence.ts";
+import type { StartupConfirmationOffer } from "../lib/neko-startup/startup-confirmation.ts";
 import { localProfilePinPath, repoProfileDeclarationPath, setProfilePinWorktreeResolverForTesting, writeProfilePinSync } from "../lib/agent-profile-pin.ts";
 import { readFrozenDefaultOrchestrator, readFrozenInheritedProfile, resetFrozenInheritedProfilesForTesting, resolveSessionProfile, sessionProfileRoutingAt } from "../lib/session-profile-freeze.ts";
 import type { AgentRoutingEntry } from "../lib/model-routing-authority.ts";
@@ -58,6 +59,8 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
  routing?: Record<string, AgentRoutingEntry>;
  headless?: boolean;
  name?: string;
+ observeStartupConfirmation?: (offer: StartupConfirmationOffer) => void;
+ throwThinking?: boolean;
 }) {
  const root = mkdtempSync(join(tmpdir(), "u3-public-"));
  const config = join(root, "config"),
@@ -216,12 +219,14 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
    extensionRuntime = createExtensionRuntime();
    const bus = createEventBus();
    bus.on(PROFILE_TIER_EVENT, (event) => tierEvents.push(event));
+   if (startup?.observeStartupConfirmation) bus.on("gentle-pi:startup-confirmation", (offer) => startup.observeStartupConfirmation!(offer as StartupConfirmationOffer));
    const fastFirst = startup?.fastOrder === "fast-first"
     ? await loadExtensionFromFactory(fast, root, bus, extensionRuntime) : undefined;
    loaded = [
     await loadExtensionFromFactory(
      (pi) => {
       currentApi = pi;
+      if (startup?.throwThinking) pi.setThinkingLevel = () => { throw Error("fixture thinking switch refused"); };
       createGentleAiExtension({
        nativeReviewCli: null,
        candidateViews: null,
@@ -790,6 +795,67 @@ for (const layer of ["local", "repo", "global"] as const)
   assert.deepEqual(f.protectedBytes(), before);
  });
 
+const startupConfirmations = (notices: Array<{ text: string; severity?: string }>) =>
+ notices.filter(({ text }) => text.startsWith('el Gentleman started with profile "live".'));
+const confirmedSwitch = 'el Gentleman started with profile "live".\nThis session now runs on openai/gpt-5.2 · high.';
+
+test("startup confirmation is offered only after the SDK applies the full own-start profile", async (t) => {
+ const offers: StartupConfirmationOffer[] = [];
+ const f = await fixture(t, false, false, "live", {
+  env: {}, observeStartupConfirmation: (offer) => offers.push(offer),
+ });
+ assert.deepEqual(offers.map(({ accept: _accept, ...identity }) => identity), [{
+  sessionId: f.manager.getSessionId(), profile: "live", provider: "openai", modelId: "gpt-5.2", effort: "high",
+ }]);
+ assert.deepEqual(startupConfirmations(f.notices), [{ text: confirmedSwitch, severity: "info" }], "no acceptance keeps the original notification");
+ assert.equal(f.runtime.session.model?.id, "gpt-5.2");
+ assert.equal(f.runtime.session.thinkingLevel, "high");
+ assert.equal(f.authCalls(), 1);
+ assert.deepEqual(f.family().map(data), [{ kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live }]);
+ f.settingsUnchanged();
+});
+
+for (const outcome of ["painted", "fallback", "timed out", "reloaded"] as const)
+ test(`startup confirmation ${outcome} settles once without changing the applied profile`, async (t) => {
+  let settle: ReturnType<StartupConfirmationOffer["accept"]>;
+  const f = await fixture(t, false, false, "live", {
+   env: {}, observeStartupConfirmation: (offer) => {
+    if (outcome === "timed out") t.mock.timers.enable({ apis: ["setTimeout"] });
+    settle = offer.accept();
+   },
+  });
+  assert.ok(settle, "the presentation owner accepted the successful switch");
+  assert.deepEqual(startupConfirmations(f.notices), [], "accepted offer waits for the owner's first paint");
+  const before = f.protectedBytes();
+  if (outcome === "timed out") t.mock.timers.tick(501);
+  if (outcome === "reloaded") await f.runtime.session.reload();
+  settle(outcome === "painted");
+  settle(false);
+  assert.deepEqual(startupConfirmations(f.notices), outcome === "painted" || outcome === "reloaded" ? [] : [{ text: confirmedSwitch, severity: "info" }]);
+  assert.deepEqual(f.protectedBytes(), before);
+  assert.equal(f.authCalls(), 1);
+  assert.equal(f.family().length, 1);
+  f.settingsUnchanged();
+ });
+
+for (const failure of ["clamped", "throws"] as const)
+ test(`startup confirmation preserves the native note when thinking ${failure}`, async (t) => {
+  const offers: unknown[] = [];
+  const f = await fixture(t, false, false, "live", {
+   env: {}, observeStartupConfirmation: (offer) => offers.push(offer),
+   ...(failure === "clamped" ? { orchestrator: { model: "openai/gpt-4o", thinking: "high" } } : { throwThinking: true }),
+  });
+  assert.deepEqual(offers, []);
+  const outcome = failure === "clamped" ? "This session now runs on openai/gpt-4o · high."
+   : "This session now runs on openai/gpt-5.2, but its thinking level could not be set to high: fixture thinking switch refused.";
+  assert.deepEqual(startupConfirmations(f.notices), [{ text: `el Gentleman started with profile "live".\n${outcome}`, severity: "info" }]);
+  assert.equal(f.runtime.session.model?.id, failure === "clamped" ? "gpt-4o" : "gpt-5.2");
+  assert.equal(f.runtime.session.thinkingLevel, "off");
+  assert.equal(f.authCalls(), 1);
+  assert.deepEqual(f.family().map(data), [{ kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live }]);
+  f.settingsUnchanged();
+ });
+
 for (const active of [undefined, "team"] as const)
  test(`A3 own start keeps the model with ${active ?? "no profile"}`, async (t) => {
   const f = await fixture(t, false, false, active, { env: {} });
@@ -808,8 +874,9 @@ for (const active of [undefined, "team"] as const)
 
 for (const failure of ["model", "credentials"] as const)
  test(`A3 missing ${failure} keeps the current model and notifies`, async (t) => {
+  const offers: StartupConfirmationOffer[] = [];
   const f = await fixture(t, false, false, "live", {
-   env: {},
+   env: {}, observeStartupConfirmation: (offer) => offers.push(offer),
    ...(failure === "model" ? { orchestrator: { model: "openai/not-in-catalog", thinking: "high" as const } } : { noAuth: true }),
   });
   assert.equal(f.runtime.session.model?.id, "gpt-4o");
@@ -822,7 +889,8 @@ for (const failure of ["model", "credentials"] as const)
   const text = failure === "model"
    ? "openai/not-in-catalog is not in the model catalog; this session keeps its current model."
    : "no authentication is configured for openai; this session keeps its current model.";
-  assert.ok(f.notices.some((n) => n.text.includes(text)), JSON.stringify(f.notices));
+  assert.deepEqual(offers, []);
+  assert.deepEqual(startupConfirmations(f.notices), [{ text: `el Gentleman started with profile "live".\n${text}`, severity: "info" }]);
   f.settingsUnchanged();
  });
 

@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import startup, { isPiCliSubcommandInvocation, readBannerConfig, readGitBranch, rosePulseTicks } from "../extensions/startup-banner.ts";
 import { setBundledInstallForTesting } from "../lib/gentle-shell-bundled.ts";
-import { InteractiveMode, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Container, Spacer, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { InteractiveMode, createEventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Container, HStack, Spacer, Text, TuiAltScreen, VStack, visibleWidth, type Component, type Terminal } from "@earendil-works/pi-tui";
 import { stripAnsi } from "../lib/terminal-theme.ts";
 
 // The banner reads process.env directly; a suite launched from a delegated
@@ -436,6 +436,8 @@ for (const { savedLegacyBanner, lateResources } of [
 		const openUpdates = painted();
 		const updatesY = openUpdates.findIndex((line) => line.trim() === `▾ ${updateLabel}`);
 		assert.notEqual(updatesY, -1, "Pi's first update notice is open by default");
+		const summaryLeft = openUpdates.find((line) => line.includes("▸ Session details"))!.indexOf("▸");
+		assert.equal(openUpdates[updatesY].indexOf("▾"), summaryLeft, "open Updates shares the Neko summary column");
 		assert.deepEqual(document.render(width).slice(updatesY - 2).filter((_, index) => index !== 2), stockUpdate);
 		const pressUpdate = (lines: string[], marker: string) => {
 			const y = lines.findIndex((line) => line.trim() === `${marker} ${updateLabel}`);
@@ -444,12 +446,14 @@ for (const { savedLegacyBanner, lateResources } of [
 			const press = document.handleMouse({ type: "press", button: "left", x, y, screenX: x, screenY: y, width, height: lines.length,
 				shift: false, alt: false, ctrl: false });
 			assert.equal(press?.target.component, updateText, "the native renderer retains the notice component as its press target");
-			return updateText.handleMouse?.({ type: "click", button: "left", x: 0, y: 0, screenX: x, screenY: y,
+			return updateText.handleMouse?.({ type: "click", button: "left", x, y: 0, screenX: x, screenY: y,
 				width: press!.target.width, height: press!.target.height, shift: false, alt: false, ctrl: false });
 		};
 		assert.deepEqual(pressUpdate(openUpdates, "▾"), { handled: true, render: true });
 		const closedUpdates = painted();
 		assert.match(closedUpdates.join("\n"), /▸ Updates: 3 packages available/);
+		assert.equal(closedUpdates.find((line) => line.includes(`▸ ${updateLabel}`))!.indexOf("▸"), summaryLeft,
+			"closed Updates shares the Neko summary column");
 		assert.match(closedUpdates.join("\n"), /▾ Inventory[\s\S]*▾ Warnings[\s\S]*Warning: runtime notice/);
 		assert.doesNotMatch(closedUpdates.join("\n"), /fixture-npm|fixture-git|pi update --extensions/);
 		assert.deepEqual(pressUpdate(closedUpdates, "▸"), { handled: true, render: true });
@@ -506,6 +510,121 @@ for (const { savedLegacyBanner, lateResources } of [
 		assert.deepEqual(commands, ["gentle:banner", "gentle:toggle-rose", "gentle:toggle-text-logo", "gentle:banner-color"]);
 		if (savedLegacyBanner) assert.equal(readFileSync(bannerPath, "utf8"), legacyConfig);
 		else assert.throws(() => readFileSync(bannerPath), { code: "ENOENT" });
+	});
+}
+
+for (const variant of ["matching", "topbar", "right-rail", "shell-chrome", "before-handler", "new", "verbose", "regular", "short", "clipped-width", "clipped-height",
+	"other-provider", "other-session", "other-effort", "replaced"] as const) {
+	test(`startup confirmation requires the shipped owner's visible matching paint (${variant})`, async (t) => {
+		const home = mkdtempSync(join(tmpdir(), "gp-banner-confirm-"));
+		const previousHome = process.env.GENTLE_PI_CONFIG_HOME;
+		const argv = process.argv;
+		process.env.GENTLE_PI_CONFIG_HOME = home;
+		process.argv = ["node", "pi", ...(variant === "verbose" ? ["--verbose"] : [])];
+		t.after(() => {
+			process.argv = argv;
+			if (previousHome === undefined) delete process.env.GENTLE_PI_CONFIG_HOME;
+			else process.env.GENTLE_PI_CONFIG_HOME = previousHome;
+			rmSync(home, { recursive: true, force: true });
+		});
+		const profile = "fixture-startup-profile";
+		const profiles = JSON.stringify({ kind: "gentle-pi.agent_model_profiles", version: 1, active: profile, profiles: { [profile]: {} } });
+		const profileFile = join(home, "profiles.json");
+		writeFileSync(profileFile, profiles);
+		const terminal = {
+			rows: variant === "short" ? 10 : 40, columns: variant === "clipped-width" ? 40 : 120,
+			start() {}, stop() {}, write() {}, hideCursor() {}, showCursor() {}, setProgress() {}, kittyProtocolActive: false,
+		} as unknown as Terminal;
+		for (const key of ["rows", "columns"] as const) {
+			const descriptor = Object.getOwnPropertyDescriptor(process.stdout, key);
+			Object.defineProperty(process.stdout, key, { configurable: true, get: () => terminal[key] });
+			t.after(() => descriptor ? Object.defineProperty(process.stdout, key, descriptor) : Reflect.deleteProperty(process.stdout, key));
+		}
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		t.mock.method(globalThis, "setInterval", () => ({}));
+		const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+		const { createChatViewport } = await import(new URL("./modes/interactive/chat-viewport.js", sdk).href);
+		const { theme, initTheme } = await import(new URL("./modes/interactive/theme/theme.js", sdk).href);
+		initTheme("dark");
+		const document = new Container(), headers = new Container(), resources = new Container(), chat = new Container();
+		for (const child of [headers, resources, chat]) document.addChild(child);
+		class NativeSection extends Text { setExpanded() {} }
+		if (variant !== "new") {
+			resources.addChild(new NativeSection("[Skills]\n  a-skill", 0, 0));
+			resources.addChild(new Spacer(1));
+		}
+		chat.addChild(new Text("Warning: native notice", 0, 0));
+		if (variant === "clipped-height") chat.addChild(new Spacer(40));
+		const viewport = createChatViewport({ document, editor: new Spacer(4), footer: new Spacer(1),
+			pendingMessages: new Container(), status: new Container() });
+		const tui = new TuiAltScreen(terminal);
+		tui.addChild(document);
+		const hasRail = variant === "right-rail" || variant === "shell-chrome";
+		const hasTop = variant === "topbar" || variant === "shell-chrome";
+		const conversation = hasRail ? new HStack([
+			{ component: viewport.root, basis: 0, grow: 1 },
+			{ component: new Text(Array(40).fill("Sidebar").join("\n"), 0, 0), basis: 20 },
+		]) : viewport.root;
+		tui.setLayoutRoot(hasTop ? new VStack([
+			{ component: new Text("Top bar", 0, 0), basis: 1 },
+			{ component: conversation, basis: 0, grow: 1 },
+		]) : conversation);
+		tui.start();
+		t.after(() => tui.stop({ preserveScreen: true }));
+		const renders = new EventEmitter();
+		const render = tui.requestRender.bind(tui);
+		tui.requestRender = () => { renders.emit("request"); render(); };
+		const bus = createEventBus(), handlers = new Map<string, (...args: any[]) => unknown>();
+		startup({ events: bus, on: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, handler),
+			registerCommand() {}, getCommands: () => [], getAllTools: () => [], getThinkingLevel: () => "high",
+		} as unknown as ExtensionAPI);
+		t.after(() => { handlers.get("session_shutdown")?.(); });
+		const sessionId = "confirm-header-test";
+		const ctx = { cwd: home, hasUI: true, mode: "tui", sessionManager: { getSessionId: () => sessionId },
+			model: { provider: "fixture", id: "nested/alternate" }, thinkingLevel: "high", ui: {
+				setHeader(factory: (tui: unknown, theme: unknown) => Component) {
+					headers.addChild(factory(variant === "regular" ? { mode: "regular", requestRender() {} } : tui, theme));
+				},
+			},
+		};
+		const results: boolean[] = [];
+		let accepted = false;
+		const offer = () => bus.emit("gentle-pi:startup-confirmation", {
+			sessionId: variant === "other-session" ? "different-session" : sessionId, profile,
+			provider: variant === "other-provider" ? "different-provider" : "fixture", modelId: "nested/alternate",
+			effort: variant === "other-effort" ? "medium" : "high",
+			accept: () => { accepted = true; return (painted: boolean) => results.push(painted); },
+		});
+		if (variant === "before-handler") offer();
+		await handlers.get("session_start")?.({ reason: variant === "new" ? "new" : "startup" }, ctx);
+		if (variant !== "before-handler") offer();
+		t.mock.timers.tick(50);
+		if (!["regular", "short"].includes(variant)) {
+			await once(renders, "request", { signal: AbortSignal.timeout(2000) });
+			if (variant === "replaced") headers.clear();
+		}
+		tui.renderNow();
+		await Promise.resolve();
+		const confirmed = ["matching", "topbar", "right-rail", "shell-chrome", "before-handler", "new"].includes(variant);
+		const screen = tui.getScreenLines().map(stripAnsi).join("\n");
+		const summary = /profile fixture-startup-profile\s+model alternate\s+effort high/;
+		if (confirmed) {
+			assert.match(screen, summary);
+			assert.match(screen, /Warning: native notice/);
+			assert.deepEqual(results, [true]);
+		} else {
+			assert.ok(!results.includes(true), "must leave the original announcement available");
+			if (["regular", "clipped-width", "clipped-height", "other-provider", "other-effort"].includes(variant)) {
+				assert.ok(accepted);
+				assert.deepEqual(results, [false], "the first paint or renderer decision triggers native fallback once");
+			}
+			if (["clipped-width", "clipped-height", "short", "regular", "replaced"].includes(variant)) assert.doesNotMatch(screen, summary);
+		}
+		if (["regular", "verbose", "short", "other-session"].includes(variant)) assert.equal(accepted && !results.includes(false), false);
+		tui.renderNow();
+		await Promise.resolve();
+		assert.equal(results.filter(Boolean).length, Number(confirmed), "a new paint does not consume the same offer twice");
+		assert.equal(readFileSync(profileFile, "utf8"), profiles);
 	});
 }
 
