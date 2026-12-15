@@ -2,13 +2,14 @@ import { execFile } from 'node:child_process';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import { VERSION, type ExtensionAPI, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent';
-import { Container, Spacer, Text, isViewportTUI, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from '@earendil-works/pi-tui';
+import { Container, Spacer, Text, isViewportTUI, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import { gentlePiConfigHome } from '../agent-home.ts';
 import { resolveSessionProfile, sessionProfileLabel } from '../session-profile-freeze.ts';
 import { worktreeGitEnvironment } from '../session-worktree-registry.ts';
 import { sanitizeTerminalText } from '../terminal-theme.ts';
 import { COMPACT_FRAME, FRAME_ZERO } from './frame-zero.ts';
 import { nativeUpdateDisclosure } from './native-updates.ts';
+import type { StartupConfirmation } from './startup-confirmation.ts';
 
 // design/system.md: --text, --text-muted, --accent, --accent-soft,
 // --border and --info. Pi owns the editor and theme.
@@ -41,20 +42,25 @@ async function readProject(cwd: string) {
 
 async function readSession(pi: ExtensionAPI, ctx: ExtensionContext) {
   const { project, branch } = await readProject(ctx.cwd);
-  const selected = resolveSessionProfile({
-    cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), configHome: gentlePiConfigHome(),
-  }, 'read-only');
+  const sessionId = ctx.sessionManager.getSessionId();
+  const selected = resolveSessionProfile({ cwd: ctx.cwd, sessionId, configHome: gentlePiConfigHome() }, 'read-only');
   const profile = sessionProfileLabel(selected);
   // Pi uses an all-unknown placeholder when the local model registry is empty.
   const model = ctx.model;
   const placeholder = model?.provider === 'unknown' && model.id === 'unknown' && model.api === 'unknown';
   const id = placeholder ? undefined : model?.id;
   const provider = model?.provider;
+  const effort = id ? ctx.thinkingLevel ?? pi.getThinkingLevel() : undefined;
+  const summaryModel = id && (id.split('/').at(-1) || id);
+  const identity = selected.kind !== 'explicit' && selected.profile?.name;
+  // Match raw authority, not the decorated profile label or shortened model ID.
+  const confirmation: StartupConfirmation | undefined = identity && profile && profile === clean(profile) && provider && id &&
+    summaryModel && summaryModel === clean(summaryModel) ? { sessionId, profile: identity, provider, modelId: id, effort } : undefined;
   return {
     project, branch, profile: profile && clean(profile), path: clean(ctx.cwd),
-    model: id && clean(id.split('/').at(-1) || id),
+    model: summaryModel && clean(summaryModel),
     fullModel: id && clean(provider ? `${provider}/${id}` : id),
-    effort: id ? clean(ctx.thinkingLevel ?? pi.getThinkingLevel()) : undefined,
+    effort: effort && clean(effort), confirmation,
   };
 }
 type Session = Awaited<ReturnType<typeof readSession>>;
@@ -75,7 +81,7 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
     { title: 'Inventory', open: false, offset: 0 },
   ];
   let cache: {
-    width: number; rows: number; fullscreen: boolean; native: boolean; lines: string[];
+    width: number; rows: number; fullscreen: boolean; native: boolean; lines: string[]; completeSummaryRow?: number;
     toggles: (Hit & { section: typeof sections[number] })[];
     bodies: (Hit & { section: typeof sections[number]; height: number; maxOffset: number })[];
   } | undefined;
@@ -87,6 +93,12 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
   return {
     canDisclose,
     invalidate() { cache = undefined; },
+    confirmationRow(offer: StartupConfirmation) {
+      const identity = session.confirmation;
+      return identity && identity.sessionId === offer.sessionId && identity.profile === offer.profile &&
+        identity.provider === offer.provider && identity.modelId === offer.modelId &&
+        (offer.effort === undefined || identity.effort === offer.effort) ? cache?.completeSummaryRow : undefined;
+    },
     render(width: number, nativeRows?: NativeRows) {
       const rows = tui.terminal.rows;
       const fullscreen = tui.mode === 'fullscreen';
@@ -115,11 +127,12 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
       const frame = full ? FRAME_ZERO : compact ? COMPACT_FRAME : [];
       const artWidth = full ? originalWidth : compactWidth;
       const art = frame.map((line) => leftPad(width, artWidth) + line);
-      const lines = width <= 0 ? [] : [...(full ? [''] : []), ...art,
+      const prefix = [...(full ? [''] : []), ...art,
         ...(art.length ? [center(fg('muted', 'Neko-pi'), width)] : []),
         ...(full ? [''] : []),
-        ...(art.length ? [content(fg('border', '─'.repeat(inner)))] : []),
-        content(identity), content(meta)].slice(0, budget);
+        ...(art.length ? [content(fg('border', '─'.repeat(inner)))] : []), content(identity)];
+      const lines = width <= 0 ? [] : [...prefix, content(meta)].slice(0, budget);
+      const completeSummaryRow = prefix.length < lines.length && visibleWidth(meta) <= inner ? prefix.length : undefined;
       bodyBudget = budget - Math.max(0, lines.length - 3) - chrome;
       const toggles: NonNullable<typeof cache>['toggles'] = [];
       const bodies: NonNullable<typeof cache>['bodies'] = [];
@@ -150,7 +163,7 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
         bodyBudget -= 1 + height + Number(overflow);
       }
       if (guideReminder && budget > 0 && width > 0) lines.push(center(fit(fg('muted', guideReminder), width), width));
-      cache = { width, rows, fullscreen, native, lines, toggles, bodies };
+      cache = { width, rows, fullscreen, native, lines, toggles, bodies, completeSummaryRow };
       return lines;
     },
     handleMouse(event: TuiMouseEvent) {
@@ -215,11 +228,34 @@ function captureNativeResources(resources: Container) {
   return { children, sections, targets, warning: warningTargets.length ? warning : undefined, warningTargets };
 }
 
+type Rect = { x: number; y: number; width: number; height: number };
+type FrameBox = { component: Component; rect: Rect; clip: Rect; lineOffset?: number; children: FrameBox[] };
+
+function documentRowWasPainted(tui: TUI, document: Component, row: number, width: number, summary: string) {
+  const screen = tui as TUI & { currentLayout?: { root: FrameBox }; getScreenLines?: () => string[] };
+  const root = screen.currentLayout?.root;
+  if (!root || typeof screen.getScreenLines !== 'function') return false;
+  const find = (box: FrameBox): FrameBox | undefined => {
+    if (box.component === document) return box;
+    for (const child of box.children) {
+      const found = find(child);
+      if (found) return found;
+    }
+  };
+  const box = find(root);
+  if (!box || box.rect.width !== width) return false;
+  const { rect, clip } = box;
+  const y = rect.y + row - (box.lineOffset ?? 0);
+  if (y < clip.y || y >= clip.y + clip.height || rect.x < clip.x || rect.x + width > clip.x + clip.width) return false;
+  const line = screen.getScreenLines()[y];
+  return line !== undefined && stripTerminalSequences(sliceByColumn(line, rect.x, width)).trimEnd() === stripTerminalSequences(summary).trimEnd();
+}
+
 // The bundled Pi versions below render a plain document Container with header,
 // loaded resources, and chat as its three children. Only route a listing while
 // that very document is rendering the committed header. No prototype or TUI
 // global changes: the stock components and their expansion state stay in place.
-export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme, 'fg'>, startupUpdates = false) {
+export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme, 'fg'>, startupUpdates = false, newSession = false) {
   if ((VERSION !== '1.5.2' && VERSION !== '1.10.0') || !isViewportTUI(tui)) return;
   const rendererChildren = tui.children;
   const document = rendererChildren?.[0];
@@ -230,8 +266,10 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
     headers.render !== stockRender || resources.render !== stockRender || !headers.children.includes(owner)) return;
 
   const initial = captureNativeResources(resources);
-  if (!initial || (!initial.sections.length && !initial.warningTargets.length && !startupUpdates)) return;
-  let pass: { width: number; claimed: boolean; warnings?: Map<Component, string[]>; finishUpdates?: () => void } | undefined;
+  if (!initial || (!initial.sections.length && !initial.warningTargets.length && !startupUpdates && !newSession)) return;
+  let pass: { width: number; claimed: boolean; warnings?: Map<Component, string[]>; finishUpdates?: () => void;
+    confirmation?: { summary?: string; settle: (painted: boolean) => void } } | undefined;
+  let confirmationPaint = 0;
   let warningsOpen = true;
   let warningHit: (Hit & { pane: number; height: number }) | undefined;
   const label = () => `${warningsOpen ? '▾' : '▸'} Warnings`;
@@ -255,7 +293,8 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
     headers.render === stockRender && resources.render === stockRender && headers.children.includes(owner);
   const live = () => documentLive() && !!binding && resources.children.length === binding.children.length &&
     binding.children.every((child, index) => resources.children[index] === child);
-  const updates = startupUpdates ? nativeUpdateDisclosure(tui, chat, live, (label) => fg('accent', label)) : undefined;
+  const updates = startupUpdates ? nativeUpdateDisclosure(tui, chat, live,
+    (label, width) => leftPad(width, summaryWidth(width)) + fg('accent', label)) : undefined;
   const handleWarning: NonNullable<Component['handleMouse']> = (event) => {
     if (!warningHit || !live() || event.width !== warningHit.pane || event.height !== warningHit.height || event.y !== warningHit.y ||
       !within(warningHit, event.x) || event.shift || event.alt || event.ctrl || event.button !== 'left') return;
@@ -313,7 +352,24 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
     pass = { width, claimed: false };
     try {
       for (const { child, routed } of paints) child.render = routed;
-      return stockRender.call(document, width);
+      const lines = stockRender.call(document, width);
+      const confirmation = pass.confirmation;
+      if (confirmation) {
+        // Locate the exact styled row offered by this owner in the stock
+        // document. If another component paints the same row, don't claim it.
+        const summary = confirmation.summary;
+        const documentRow = summary ? lines.indexOf(summary) : -1;
+        const unique = summary !== undefined && documentRow >= 0 && lines.lastIndexOf(summary) === documentRow;
+        // Layout can measure the document at other widths before it paints.
+        // Use only the last pass and check its exact row in the committed frame.
+        const paint = ++confirmationPaint;
+        queueMicrotask(() => {
+          if (paint !== confirmationPaint) return;
+          confirmation.settle(!!summary && unique && live() && document.render === render &&
+            documentRowWasPainted(tui, document, documentRow, width, summary));
+        });
+      }
+      return lines;
     } finally {
       if (pass.finishUpdates) pass.finishUpdates();
       else updates?.reset();
@@ -330,6 +386,9 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
       pass.finishUpdates = updates?.prepare(width);
       pass.claimed = true;
       return originals.length ? (pane) => originals.flatMap((original) => original(pane)) : undefined;
+    },
+    confirmOnPaint(width: number, summary: string | undefined, settle: (painted: boolean) => void) {
+      if (pass?.width === width && live()) pass.confirmation = { summary, settle };
     },
     dispose() {
       updates?.reset();

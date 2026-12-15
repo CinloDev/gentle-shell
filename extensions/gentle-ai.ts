@@ -158,6 +158,7 @@ import { clearSessionProfileBinding, readSessionProfileBinding, readSessionProfi
 import { createSessionProfileIntegration, hasPendingSessionProfileSelection, readCurrentSessionProfileOutcome, runCurrentSessionProfileSelection, waitCurrentSessionProfileSelection, type SessionProfileLifecycleManager } from "../lib/session-profile-integration.ts";
 import { publishSessionProfileOutcome, readSessionProfileAuthority, requireSessionProfileAuthority } from "../lib/session-profile-authority.ts";
 import { isSessionProfileFamilyEntry, type SessionProfileStartupState } from "../lib/session-profile-persistence.ts";
+import { offerStartupConfirmation, STARTUP_CONFIRMATION_EVENT, type StartupConfirmation } from "../lib/neko-startup/startup-confirmation.ts";
 import type { SessionProfileAppendOutcome, SessionProfileAttachment } from "../lib/session-profile-append-controller.ts";
 import { freezeSessionProfileAtOwnStart, presentsEditedSnapshot, profileFollowEnabled, readFrozenDefaultOrchestrator, readSessionProfileOwnStartup, resolveInheritedProfile, resolveSessionProfile, sessionProfileLabel, sessionProfileModelProfiles, sessionProfileRoutingAt, setFrozenDefaultOrchestrator, type SessionProfileReadMode } from "../lib/session-profile-freeze.ts";
 import {
@@ -6394,6 +6395,7 @@ function reportProfilesDrops(ctx: ExtensionContext, path: string, drops: Profile
 
 /** Pi's own live-session controls: the ExtensionAPI's setModel/setThinkingLevel. */
 type LiveSession = Pick<ExtensionAPI, "setModel" | "setThinkingLevel" | "getThinkingLevel"> & Partial<Pick<ExtensionAPI, "events">>;
+type AppliedStartupModel = Pick<StartupConfirmation, "provider" | "modelId" | "effort">;
 
 /**
  * Switch the running session to the profile's orchestrator. `settings.json`
@@ -6403,7 +6405,9 @@ type LiveSession = Pick<ExtensionAPI, "setModel" | "setThinkingLevel" | "getThin
  * keep the current live model and report what happened; callers retain their
  * routing snapshot or persisted default independently.
  */
-async function switchLiveOrchestrator(ctx: ExtensionContext, live: LiveSession, entry: AgentRoutingEntry, current: () => boolean = () => true, onSuccess?: () => void): Promise<string> {
+async function switchLiveOrchestrator(ctx: ExtensionContext, live: LiveSession, entry: AgentRoutingEntry,
+	current: () => boolean = () => true, onSuccess?: () => void, onFullSuccess?: (model: AppliedStartupModel) => void,
+): Promise<string> {
 	const reference = parseOrchestratorModelRef(entry.model);
 	if (reference === undefined) return "";
 	const label = `${reference.provider}/${reference.model}`;
@@ -6426,13 +6430,22 @@ async function switchLiveOrchestrator(ctx: ExtensionContext, live: LiveSession, 
 	if (!current()) return "";
 	onSuccess?.();
 	live.events?.emit(PROFILE_TIER_EVENT, { sessionId: ctx.sessionManager?.getSessionId?.(), tier: supportsOpenAIFast(model) ? entry.tier : undefined, model: `${model.provider}/${model.id}` });
-	if (entry.thinking === undefined) return `\nThis session now runs on ${label}.`;
-	try {
-		live.setThinkingLevel(entry.thinking);
-	} catch (error) {
-		return `\nThis session now runs on ${label}, but its thinking level could not be set to ${entry.thinking}: ${sanitizeTerminalText(error instanceof Error ? error.message : String(error))}.`;
+	if (entry.thinking !== undefined) {
+		try {
+			live.setThinkingLevel(entry.thinking);
+		} catch (error) {
+			return `\nThis session now runs on ${label}, but its thinking level could not be set to ${entry.thinking}: ${sanitizeTerminalText(error instanceof Error ? error.message : String(error))}.`;
+		}
 	}
-	return `\nThis session now runs on ${label} · ${entry.thinking}.`;
+	if (onFullSuccess) {
+		// A clamped (or unreadable) effort cannot substantiate the startup note.
+		try {
+			if (entry.thinking === undefined || live.getThinkingLevel() === entry.thinking) {
+				onFullSuccess({ provider: model.provider, modelId: model.id, ...(entry.thinking === undefined ? {} : { effort: entry.thinking }) });
+			}
+		} catch { /* Leave the original switch note available. */ }
+	}
+	return entry.thinking === undefined ? `\nThis session now runs on ${label}.` : `\nThis session now runs on ${label} · ${entry.thinking}.`;
 }
 
 /**
@@ -13124,24 +13137,31 @@ function createGentleAiExtensionForTesting(
 		// The workflow mode remains live; launches still receive role routing only.
 		if (startupProfile && startupProfile !== "none" && permissionEnvironment.GENTLE_PI_AGENTS_CHILD !== "1" && !profileFollowEnabled(permissionEnvironment)) {
 			const orchestrator = readProfileOrchestrator(startupProfile.modelProfiles);
-			const current = () => startupEpoch === reminderEpoch && sessionProfiles.isCurrent(ctx.sessionManager);
-			// The switch is best-effort and contained: a reload or session
-			// replacement racing the awaited switch must neither abort the rest
-			// of session_start (Pi's runner throws on any access to a stale ctx)
-			// nor leave the outcome unreported. Checked before and after the await.
+			const manager = ctx.sessionManager;
+			// The startup owner advances the reminder epoch once when it finishes.
+			// A deferred fallback may cross that advance, but never a shutdown/reload.
+			const current = (allowCompletedStart = false) => (startupEpoch === reminderEpoch ||
+				(allowCompletedStart && reminderEpoch === startupEpoch + 1 && reminderSessionActive && reminderManager === manager)) &&
+				sessionProfiles.isCurrent(manager) && isCommandContextActive(ctx) && manager.getSessionId() === profileSessionId;
+			// A staled SDK ctx must never abort the rest of startup.
 			try {
 				if (!current()) return;
+				let applied: AppliedStartupModel | undefined;
 				const note = orchestrator?.model
-					? await switchLiveOrchestrator(ctx, pi, orchestrator, current)
+					? await switchLiveOrchestrator(ctx, pi, orchestrator, current, undefined, (model) => { applied = model; })
 						|| "\nThe profile's orchestrator model is invalid; this session keeps its current model."
 					: `\nprofile "${startupProfile.name}" has no orchestrator model; this session keeps its current model.`;
 				if (!current()) return;
-				// A headless session (pi -p) has no notify surface: the startup note
-				// falls back to stderr, the same channel Pi's own startup notifications
-				// use headlessly, so a failed switch is observable instead of silent.
+				// Headless Pi has no notify surface; retain the outcome on stderr.
 				const startedWith = `el Gentleman started with profile "${startupProfile.name}".${note}`;
-				if (ctx.hasUI) ctx.ui.notify(startedWith, "info");
-				else console.error(startedWith);
+				if (!ctx.hasUI) console.error(startedWith);
+				else if (applied && profileSessionId && typeof pi.events?.emit === "function") {
+					offerStartupConfirmation({ sessionId: profileSessionId, profile: startupProfile.name, ...applied },
+						(offer) => pi.events.emit(STARTUP_CONFIRMATION_EVENT, offer), () => {
+							try { if (current(true)) ctx.ui.notify(startedWith, "info"); }
+							catch { /* A replaced context cannot show a startup notice. */ }
+						});
+				} else ctx.ui.notify(startedWith, "info");
 			} catch {
 				// The startup switch stays best-effort: a staled context or a
 				// reporting failure never aborts the remaining startup work.

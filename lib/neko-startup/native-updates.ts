@@ -35,14 +35,14 @@ function findNotice(chat: Container): Group | undefined {
 }
 
 /** The document owner lends one render pass; native chat remains the owner of the notice. */
-export function nativeUpdateDisclosure(tui: TUI, chat: Container, live: () => boolean, accent: (text: string) => string) {
+export function nativeUpdateDisclosure(tui: TUI, chat: Container, live: () => boolean, format: (label: string, width: number) => string) {
   let active: { group: Group; open: boolean } | undefined;
-  let hit: { width: number; height: number; labelWidth: number; rows: number; columns: number } | undefined;
+  let hit: { width: number; height: number; left: number; right: number; rows: number; columns: number } | undefined;
   const sameGroup = (group: Group) => group.children.every((child, i) => chat.children[group.index + i] === child);
   const mouse: NonNullable<Component['handleMouse']> = (event) => {
     if (!active || !hit || !live() || !sameGroup(active.group) ||
       tui.terminal.rows !== hit.rows || tui.terminal.columns !== hit.columns ||
-      event.width !== hit.width || event.height !== hit.height || event.y !== 0 || event.x < 0 || event.x >= hit.labelWidth ||
+      event.width !== hit.width || event.height !== hit.height || event.y !== 0 || event.x < hit.left || event.x >= hit.right ||
       event.button !== 'left' || event.ctrl || event.alt || event.shift) return;
     if (event.type === 'press') return { handled: true, render: false };
     if (event.type === 'click') {
@@ -65,8 +65,10 @@ export function nativeUpdateDisclosure(tui: TUI, chat: Container, live: () => bo
       if (!group || group.children.some((child) => Object.hasOwn(child, 'render') || !Object.isExtensible(child))) return reset();
       if (active?.group.notice !== group.notice || !sameGroup(active.group)) reset();
       const title = `Updates: ${group.count} package${group.count === 1 ? '' : 's'} available`;
-      const labelWidth = visibleWidth(title) + 2;
-      if (width < labelWidth || ('handleMouse' in group.notice && group.notice.handleMouse !== mouse)) return reset();
+      const label = format(`${active?.open === false ? '▸' : '▾'} ${title}`, width);
+      const left = stripTerminalSequences(label).search(/\S/u);
+      const right = visibleWidth(label);
+      if (left < 0 || right > width || ('handleMouse' in group.notice && group.notice.handleMouse !== mouse)) return reset();
       // Fullscreen stores the press target and sends click directly to it.
       // Keep this handler on the exact notice until its owner or layout changes.
       if (!active) group.notice.handleMouse = mouse;
@@ -76,8 +78,8 @@ export function nativeUpdateDisclosure(tui: TUI, chat: Container, live: () => bo
         const render = (pane: number) => {
           if (width !== pane || !live() || !sameGroup(group)) return original.call(child, pane);
           if (child !== group.notice) return open ? original.call(child, pane) : [];
-          const lines = [accent(`${open ? '▾' : '▸'} ${title}`), ...(open ? original.call(child, pane) : [])];
-          hit = { width, height: lines.length, labelWidth, rows: tui.terminal.rows, columns: tui.terminal.columns };
+          const lines = [label, ...(open ? original.call(child, pane) : [])];
+          hit = { width, height: lines.length, left, right, rows: tui.terminal.rows, columns: tui.terminal.columns };
           return lines;
         };
         return { child, render };
