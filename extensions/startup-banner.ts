@@ -9,8 +9,7 @@ import { PI_SUBCOMMANDS } from "../lib/gentle-shell-launcher.ts";
 import { gentlePiConfigHome } from "../lib/agent-home.ts";
 import { isChildSession } from "../lib/child-session.ts";
 import { createNekoStartupHeader, prepareNekoStartup, routeNativeStartup } from "../lib/neko-startup/neko-startup.ts";
-import { isStartupConfirmationOffer, STARTUP_CONFIRMATION_EVENT, type StartupConfirmationOffer } from "../lib/neko-startup/startup-confirmation.ts";
-
+import { installStartupWarningCapture } from "../lib/neko-startup/native-startup-warnings.ts";
 
 import { BANNER_COLORS, DEFAULT_BANNER_CONFIG, type BannerColor, type BannerConfig } from "../lib/banner-config.ts";
 // The banner settings' shape lives in lib/banner-config.ts (shared with the
@@ -596,29 +595,11 @@ export function isPiCliSubcommandInvocation(argv: readonly string[]): boolean {
 export default function (pi: ExtensionAPI) {
   // Delegated rpc children report hasUI=true but have no terminal (gentle-shell#1690, #3386).
   if (isChildSession()) return;
+  if (!process.argv.includes("--verbose") && !isPiCliSubcommandInvocation(process.argv)) installStartupWarningCapture();
   let disposeHeader = () => {};
-  let startupSession: string | undefined;
-  let pending: { offer: StartupConfirmationOffer; settle: (painted: boolean) => void } | undefined;
-  const settleConfirmation = (painted: boolean) => {
-    const next = pending;
-    pending = undefined;
-    next?.settle(painted);
-  };
-  // Factories load before either session_start handler runs. Accept an early
-  // offer without waiting for this handler, then bind it to this session only.
-  pi.events?.on?.(STARTUP_CONFIRMATION_EVENT, (offer) => {
-    if (!isStartupConfirmationOffer(offer) || pending || (startupSession && startupSession !== offer.sessionId) ||
-      process.argv.includes("--verbose") || isPiCliSubcommandInvocation(process.argv) || currentIntroMode() === "skip") return;
-    const settle = offer.accept();
-    if (settle) pending = { offer, settle };
-  });
   pi.on("session_shutdown", () => {
-    // The producer's shutdown handler may run after this one. Let its bounded
-    // fallback check current() after both owners have detached.
-    pending = undefined;
     disposeHeader();
     disposeHeader = () => {};
-    startupSession = undefined;
   });
   const notifyBannerConfig = (ctx: any, config: BannerConfig) => {
     ctx.ui.notify(
@@ -706,13 +687,7 @@ export default function (pi: ExtensionAPI) {
     // the complete static artwork instead (see the header factory below).
     const reason = (_event as { reason?: string })?.reason;
     const reload = reason === "reload";
-    const sessionId = ctx.sessionManager?.getSessionId?.();
-    startupSession = sessionId;
-    if (pending && (pending.offer.sessionId !== sessionId || (reason !== "startup" && reason !== "new"))) settleConfirmation(false);
-    if (currentIntroMode() === "skip") {
-      settleConfirmation(false);
-      return;
-    }
+    if (currentIntroMode() === "skip") return;
 
     // Pi has already started its renderer. Let setHeader schedule the paint;
     // clearing stdout here would leave its previous-frame cache out of sync.
@@ -821,7 +796,6 @@ export default function (pi: ExtensionAPI) {
             header = undefined;
             resources?.dispose();
             resources = undefined;
-            settleConfirmation(false);
           };
           disposeHeader = dispose;
           const owner = {
@@ -830,12 +804,6 @@ export default function (pi: ExtensionAPI) {
               const show = visible();
               const lines = show ? header.render(width, header.canDisclose(width) ? resources?.claim(width) : undefined) : [];
               if (!show) header.invalidate();
-              const next = pending;
-              if (next && next.offer.sessionId === sessionId) {
-                const row = show ? header.confirmationRow(next.offer) : undefined;
-                resources?.confirmOnPaint(width, row === undefined ? undefined : lines[row],
-                  (painted) => { if (active && pending === next) settleConfirmation(painted); });
-              }
               return lines;
             },
             invalidate() { header?.invalidate(); },
@@ -850,13 +818,11 @@ export default function (pi: ExtensionAPI) {
             header = createNekoStartupHeader(tui, snapshot, guideReminder);
             // setHeader has committed the exact returned component by now.
             if (nativeDisclosure) resources = routeNativeStartup(tui, owner, theme, reason === "startup", reason === "new");
-            if (!resources) settleConfirmation(false);
             tui.requestRender();
           }).catch(dispose);
           return owner;
         }
 
-        settleConfirmation(false); // The regular renderer never owns this notice.
         const palette = BANNER_PALETTES[bannerConfig.color];
         const roseBase = padLines(normalizeAscii(ROSE_LARGE_RAW));
         const logoBase = padLines(TEXT_LOGO);

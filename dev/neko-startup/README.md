@@ -2,7 +2,11 @@
 
 Gentle Shell's stock startup extension shows Neko in fullscreen. **Session details** opens the project path and the full model ID when it differs from the summary. **Inventory** shows the tools and skills counts and, when Pi's startup listing can be folded, opens the original Context, Skills, Prompts, and Extensions sections. Both start closed and open independently. Scroll with the mouse wheel inside a long list. Regular mode still uses the classic header; `--verbose` keeps Pi's original resource listings.
 
-When Pi's startup diagnostic blocks contain only warnings and can be safely folded, **Warnings** starts open and displays the original text in place. **Updates** appears only when Pi reports available package updates. It starts open, with Pi's original list and `pi update --extensions` instruction. Click either row to fold it independently. If the fullscreen header cannot safely display the disclosure, the native notice remains visible. Errors, mixed diagnostic blocks, and runtime notices remain native. On a shorter terminal, scroll the transcript up if notices push the header out of view.
+**Warnings** starts open and shows the original text from warning-only startup diagnostics and extension warnings issued through Pi's startup event. Errors, mixed diagnostic blocks, and runtime notices stay native. When the fullscreen header cannot safely identify and fold a notice, Pi keeps displaying it normally.
+
+**Updates** appears only when Pi reports available package updates. It starts open with Pi's original list and `pi update --extensions` instruction. Click either row to fold it independently. On a shorter terminal, scroll the transcript up if notices push the header out of view.
+
+Successful interactive startup no longer prints a separate profile or model confirmation. Failed or partial application is still reported, as are manual profile changes.
 
 ## Optional checkout-only preview
 

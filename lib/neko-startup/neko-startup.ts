@@ -2,14 +2,14 @@ import { execFile } from 'node:child_process';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import { VERSION, type ExtensionAPI, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent';
-import { Container, Spacer, Text, isViewportTUI, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from '@earendil-works/pi-tui';
+import { Container, Spacer, Text, isViewportTUI, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from '@earendil-works/pi-tui';
 import { gentlePiConfigHome } from '../agent-home.ts';
 import { resolveSessionProfile, sessionProfileLabel } from '../session-profile-freeze.ts';
 import { worktreeGitEnvironment } from '../session-worktree-registry.ts';
 import { sanitizeTerminalText } from '../terminal-theme.ts';
 import { COMPACT_FRAME, FRAME_ZERO } from './frame-zero.ts';
 import { nativeUpdateDisclosure } from './native-updates.ts';
-import type { StartupConfirmation } from './startup-confirmation.ts';
+import { startupWarningPairs } from './native-startup-warnings.ts';
 
 // design/system.md: --text, --text-muted, --accent, --accent-soft,
 // --border and --info. Pi owns the editor and theme.
@@ -52,15 +52,11 @@ async function readSession(pi: ExtensionAPI, ctx: ExtensionContext) {
   const provider = model?.provider;
   const effort = id ? ctx.thinkingLevel ?? pi.getThinkingLevel() : undefined;
   const summaryModel = id && (id.split('/').at(-1) || id);
-  const identity = selected.kind !== 'explicit' && selected.profile?.name;
-  // Match raw authority, not the decorated profile label or shortened model ID.
-  const confirmation: StartupConfirmation | undefined = identity && profile && profile === clean(profile) && provider && id &&
-    summaryModel && summaryModel === clean(summaryModel) ? { sessionId, profile: identity, provider, modelId: id, effort } : undefined;
   return {
     project, branch, profile: profile && clean(profile), path: clean(ctx.cwd),
     model: summaryModel && clean(summaryModel),
     fullModel: id && clean(provider ? `${provider}/${id}` : id),
-    effort: effort && clean(effort), confirmation,
+    effort: effort && clean(effort),
   };
 }
 type Session = Awaited<ReturnType<typeof readSession>>;
@@ -81,7 +77,7 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
     { title: 'Inventory', open: false, offset: 0 },
   ];
   let cache: {
-    width: number; rows: number; fullscreen: boolean; native: boolean; lines: string[]; completeSummaryRow?: number;
+    width: number; rows: number; fullscreen: boolean; native: boolean; lines: string[];
     toggles: (Hit & { section: typeof sections[number] })[];
     bodies: (Hit & { section: typeof sections[number]; height: number; maxOffset: number })[];
   } | undefined;
@@ -93,12 +89,6 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
   return {
     canDisclose,
     invalidate() { cache = undefined; },
-    confirmationRow(offer: StartupConfirmation) {
-      const identity = session.confirmation;
-      return identity && identity.sessionId === offer.sessionId && identity.profile === offer.profile &&
-        identity.provider === offer.provider && identity.modelId === offer.modelId &&
-        (offer.effort === undefined || identity.effort === offer.effort) ? cache?.completeSummaryRow : undefined;
-    },
     render(width: number, nativeRows?: NativeRows) {
       const rows = tui.terminal.rows;
       const fullscreen = tui.mode === 'fullscreen';
@@ -132,7 +122,6 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
         ...(full ? [''] : []),
         ...(art.length ? [content(fg('border', '─'.repeat(inner)))] : []), content(identity)];
       const lines = width <= 0 ? [] : [...prefix, content(meta)].slice(0, budget);
-      const completeSummaryRow = prefix.length < lines.length && visibleWidth(meta) <= inner ? prefix.length : undefined;
       bodyBudget = budget - Math.max(0, lines.length - 3) - chrome;
       const toggles: NonNullable<typeof cache>['toggles'] = [];
       const bodies: NonNullable<typeof cache>['bodies'] = [];
@@ -163,7 +152,7 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
         bodyBudget -= 1 + height + Number(overflow);
       }
       if (guideReminder && budget > 0 && width > 0) lines.push(center(fit(fg('muted', guideReminder), width), width));
-      cache = { width, rows, fullscreen, native, lines, toggles, bodies, completeSummaryRow };
+      cache = { width, rows, fullscreen, native, lines, toggles, bodies };
       return lines;
     },
     handleMouse(event: TuiMouseEvent) {
@@ -228,29 +217,6 @@ function captureNativeResources(resources: Container) {
   return { children, sections, targets, warning: warningTargets.length ? warning : undefined, warningTargets };
 }
 
-type Rect = { x: number; y: number; width: number; height: number };
-type FrameBox = { component: Component; rect: Rect; clip: Rect; lineOffset?: number; children: FrameBox[] };
-
-function documentRowWasPainted(tui: TUI, document: Component, row: number, width: number, summary: string) {
-  const screen = tui as TUI & { currentLayout?: { root: FrameBox }; getScreenLines?: () => string[] };
-  const root = screen.currentLayout?.root;
-  if (!root || typeof screen.getScreenLines !== 'function') return false;
-  const find = (box: FrameBox): FrameBox | undefined => {
-    if (box.component === document) return box;
-    for (const child of box.children) {
-      const found = find(child);
-      if (found) return found;
-    }
-  };
-  const box = find(root);
-  if (!box || box.rect.width !== width) return false;
-  const { rect, clip } = box;
-  const y = rect.y + row - (box.lineOffset ?? 0);
-  if (y < clip.y || y >= clip.y + clip.height || rect.x < clip.x || rect.x + width > clip.x + clip.width) return false;
-  const line = screen.getScreenLines()[y];
-  return line !== undefined && stripTerminalSequences(sliceByColumn(line, rect.x, width)).trimEnd() === stripTerminalSequences(summary).trimEnd();
-}
-
 // The bundled Pi versions below render a plain document Container with header,
 // loaded resources, and chat as its three children. Only route a listing while
 // that very document is rendering the committed header. No prototype or TUI
@@ -267,23 +233,22 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
 
   const initial = captureNativeResources(resources);
   if (!initial || (!initial.sections.length && !initial.warningTargets.length && !startupUpdates && !newSession)) return;
-  let pass: { width: number; claimed: boolean; warnings?: Map<Component, string[]>; finishUpdates?: () => void;
-    confirmation?: { summary?: string; settle: (painted: boolean) => void } } | undefined;
-  let confirmationPaint = 0;
+  let pass: { width: number; claimed: boolean; warningPaint?: { anchor: Component; members: Set<Component>; rows: string[] }; finishUpdates?: () => void } | undefined;
   let warningsOpen = true;
+  let warningOwner: Component | undefined;
   let warningHit: (Hit & { pane: number; height: number }) | undefined;
   const label = () => `${warningsOpen ? '▾' : '▸'} Warnings`;
-  const paint = (child: Component, inventory: boolean, warning: Component | undefined) => {
+  const paint = (child: Component, inventory: boolean) => {
     const original = child.render.bind(child);
     return { child, original, routed: (width: number) => {
       if (pass?.width !== width || !pass.claimed) return original(width);
       if (inventory) return [];
-      const rows = pass.warnings?.get(child);
-      if (!rows) return original(width);
-      if (child !== warning) return warningsOpen ? rows : [];
+      const warnings = pass.warningPaint;
+      if (!warnings?.members.has(child)) return original(width);
+      if (child !== warnings.anchor) return [];
       const title = label();
       const indent = leftPad(width, summaryWidth(width));
-      const lines = [indent + fg('accent', title), ...(warningsOpen ? rows : [])];
+      const lines = [indent + fg('accent', title), ...warnings.rows];
       warningHit = { x: indent.length, y: 0, width: visibleWidth(title), pane: width, height: lines.length };
       return lines;
     } };
@@ -305,16 +270,21 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
       return { handled: true, render: true };
     }
   };
+  const setWarningOwner = (next?: Component) => {
+    if (warningOwner === next) return;
+    if (warningOwner?.handleMouse === handleWarning) Reflect.deleteProperty(warningOwner, 'handleMouse');
+    warningOwner = next;
+    if (next) next.handleMouse = handleWarning;
+  };
   const bind = ({ children, sections, targets, warning, warningTargets }: NonNullable<ReturnType<typeof captureNativeResources>>) => {
-    const inventoryPaints = targets.map((child) => paint(child, true, warning));
-    const warningPaints = warningTargets.map((child) => paint(child, false, warning));
+    const inventoryPaints = targets.map((child) => paint(child, true));
+    const warningPaints = warningTargets.map((child) => paint(child, false));
     const originals = sections.map((section) => inventoryPaints.find(({ child }) => child === section)!.original);
-    if (warning) warning.handleMouse = handleWarning;
     return { children, warning, warningPaints, paints: [...inventoryPaints, ...warningPaints], originals };
   };
   let binding: ReturnType<typeof bind> | undefined = bind(initial);
-  const warningRows = (width: number, { warning, warningPaints }: ReturnType<typeof bind>) => {
-    if (!warning || warning.handleMouse !== handleWarning || !warningPaints.length) return;
+  const warningOnlyResources = ({ warning, warningPaints }: ReturnType<typeof bind>) => {
+    if (!warning || !warningPaints.length) return false;
     // If the active theme does not distinguish errors, there is no safe fold.
     const prefix = (role: 'error' | 'warning') => theme.fg(role, '\0').split('\0')[0];
     if (typeof theme?.fg !== 'function') return;
@@ -333,7 +303,7 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
       if (title <= last) return;
       last = title;
     }
-    return new Map(warningPaints.map(({ child, original }) => [child, original(width)]));
+    return true;
   };
   const render = (width: number) => {
     if (pass) return stockRender.call(document, width);
@@ -344,32 +314,29 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
       const populated = captureNativeResources(resources);
       binding = populated && bind(populated);
     }
-    const paints = binding?.paints;
-    if (!live() || !paints || paints.some(({ child }) => Object.hasOwn(child, 'render') || !Object.isExtensible(child))) {
+    const current = binding;
+    if (!live() || !current || current.paints.some(({ child }) => Object.hasOwn(child, 'render') || !Object.isExtensible(child))) {
       updates?.reset();
+      setWarningOwner();
       return stockRender.call(document, width);
     }
-    pass = { width, claimed: false };
+    const pairs = startupUpdates && chat.render === stockRender ? startupWarningPairs(chat).filter((pair) =>
+      pair.every((child) => !Object.hasOwn(child, 'render') && Object.isExtensible(child) &&
+        (!('handleMouse' in child) || child.handleMouse === handleWarning))) : [];
+    const chatPaints = pairs.flatMap((pair) => pair.map((child) => paint(child, false)));
+    const resourcePaints = warningOnlyResources(current) ? current.warningPaints : [];
+    const warningPaints = [...resourcePaints, ...chatPaints];
+    const anchor = resourcePaints.length ? current.warning : pairs[0]?.[1];
+    const warningPaint = anchor && (!('handleMouse' in anchor) || anchor.handleMouse === handleWarning) ? {
+      anchor, members: new Set(warningPaints.map(({ child }) => child)),
+      rows: warningsOpen ? warningPaints.flatMap(({ child, original }) => child === pairs[0]?.[0] && !resourcePaints.length ? [] : original(width)) : [],
+    } : undefined;
+    setWarningOwner(warningPaint?.anchor);
+    const paints = warningPaint ? [...current.paints, ...chatPaints] : current.paints;
+    pass = { width, claimed: false, warningPaint };
     try {
       for (const { child, routed } of paints) child.render = routed;
-      const lines = stockRender.call(document, width);
-      const confirmation = pass.confirmation;
-      if (confirmation) {
-        // Locate the exact styled row offered by this owner in the stock
-        // document. If another component paints the same row, don't claim it.
-        const summary = confirmation.summary;
-        const documentRow = summary ? lines.indexOf(summary) : -1;
-        const unique = summary !== undefined && documentRow >= 0 && lines.lastIndexOf(summary) === documentRow;
-        // Layout can measure the document at other widths before it paints.
-        // Use only the last pass and check its exact row in the committed frame.
-        const paint = ++confirmationPaint;
-        queueMicrotask(() => {
-          if (paint !== confirmationPaint) return;
-          confirmation.settle(!!summary && unique && live() && document.render === render &&
-            documentRowWasPainted(tui, document, documentRow, width, summary));
-        });
-      }
-      return lines;
+      return stockRender.call(document, width);
     } finally {
       if (pass.finishUpdates) pass.finishUpdates();
       else updates?.reset();
@@ -382,19 +349,15 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
     claim(width: number): NativeRows | undefined {
       if (pass?.width !== width || !binding || !live()) return;
       const { originals } = binding;
-      pass.warnings = warningRows(width, binding);
-      pass.finishUpdates = updates?.prepare(width);
+      const finishUpdates = updates?.prepare(width);
+      if (typeof finishUpdates === 'function') pass.finishUpdates = finishUpdates;
       pass.claimed = true;
       return originals.length ? (pane) => originals.flatMap((original) => original(pane)) : undefined;
-    },
-    confirmOnPaint(width: number, summary: string | undefined, settle: (painted: boolean) => void) {
-      if (pass?.width === width && live()) pass.confirmation = { summary, settle };
     },
     dispose() {
       updates?.reset();
       if (document.render === render) Reflect.deleteProperty(document, 'render');
-      const warning = binding?.warning;
-      if (warning?.handleMouse === handleWarning) Reflect.deleteProperty(warning, 'handleMouse');
+      setWarningOwner();
     },
   };
 }
