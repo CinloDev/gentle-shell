@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import { syncBuiltinESMExports } from "node:module";
 import fs from "node:fs/promises";
@@ -236,6 +237,99 @@ test("animation modes retain banner lifetime policy, final artwork and approxima
 	} finally { shutdown!(); }
 });
 
+for (const savedLegacyBanner of [false, true]) {
+	test(`the stock fullscreen header shows Neko and inline details without flags (legacy config: ${savedLegacyBanner})`, async (t) => {
+		const home = mkdtempSync(join(tmpdir(), "gp-banner-neko-"));
+		const previousHome = process.env.GENTLE_PI_CONFIG_HOME;
+		const argv = process.argv;
+		process.env.GENTLE_PI_CONFIG_HOME = home;
+		process.argv = ["node", "pi"];
+		t.after(() => {
+			process.argv = argv;
+			if (previousHome === undefined) delete process.env.GENTLE_PI_CONFIG_HOME;
+			else process.env.GENTLE_PI_CONFIG_HOME = previousHome;
+			rmSync(home, { recursive: true, force: true });
+		});
+		const bannerPath = join(home, "banner.json");
+		const legacyConfig = '{"showRose":true,"showTextLogo":true,"color":"cyan"}\n';
+		if (savedLegacyBanner) writeFileSync(bannerPath, legacyConfig);
+		writeFileSync(join(home, "animations.json"), '{"schema":"gentle-pi.animations/v1","policy":"quality"}');
+		const terminal = { rows: 50, columns: 180 };
+		for (const key of ["rows", "columns"] as const) {
+			const descriptor = Object.getOwnPropertyDescriptor(process.stdout, key);
+			Object.defineProperty(process.stdout, key, { configurable: true, get: () => terminal[key] });
+			t.after(() => descriptor ? Object.defineProperty(process.stdout, key, descriptor) : Reflect.deleteProperty(process.stdout, key));
+		}
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const intervals = t.mock.method(globalThis, "setInterval", () => ({}));
+		type Start = (event: unknown, ctx: unknown) => Promise<void>;
+		type Header = {
+			render(width: number): string[];
+			dispose?(): void;
+			handleMouse?(event: unknown): unknown;
+		};
+		let start: Start;
+		let shutdown: () => void;
+		let header: Header;
+		let installs = 0;
+		const renders = new EventEmitter();
+		const commands: string[] = [];
+		startup({
+			on: (name: string, handler: Start) => {
+				if (name === "session_start") start = handler;
+				if (name === "session_shutdown") shutdown = handler as unknown as () => void;
+			},
+			registerCommand: (name: string) => commands.push(name),
+			getCommands: () => [{ name: "gentle:guide", source: "extension" }, { name: "fixture-skill", source: "skill" }],
+			getAllTools: () => [],
+		} as unknown as ExtensionAPI);
+		t.after(() => { shutdown!(); header?.dispose?.(); });
+		const ctx = {
+			hasUI: true, mode: "tui", cwd: home,
+			sessionManager: { getSessionId: () => "fullscreen-header-test" },
+			getSystemPrompt: () => "",
+			ui: {
+				setHeader(factory: (tui: unknown, theme: unknown) => Header) {
+					header?.dispose?.();
+					header = factory({ mode: "fullscreen", terminal, requestRender: () => renders.emit("render") }, { fg: (_role: string, text: string) => text });
+					installs++;
+				},
+			},
+		};
+		const width = 160;
+		await start!({ reason: "startup" }, ctx);
+		t.mock.timers.tick(50);
+		assert.equal(installs, 1);
+		const closed = header!.render(width).map(stripAnsi);
+		if (!closed.length) {
+			await once(renders, "render", { signal: AbortSignal.timeout(2000) });
+			closed.push(...header!.render(width).map(stripAnsi));
+		}
+		assert.match(closed.join("\n"), /Neko-pi/);
+		const y = closed.findIndex((line) => line.includes("▸ Startup details"));
+		assert.notEqual(y, -1);
+		assert.doesNotMatch(closed.join("\n"), /fixture-skill|Gentle Shell ✿/);
+		assert.equal(closed.at(-1)?.trim(), "Tip: run /gentle:guide for a guided tour of Gentle Shell");
+		assert.deepEqual(header!.handleMouse?.({ type: "click", button: "left", x: closed[y].indexOf("▸"), y, width, height: closed.length }),
+			{ handled: true, render: true });
+		const open = header!.render(width).map(stripAnsi).join("\n");
+		assert.match(open, /▾ Startup details/);
+		assert.match(open, /Skills \(1\)\s+\/fixture-skill/);
+		terminal.rows = 10;
+		assert.deepEqual(header!.render(width), []);
+		terminal.rows = 50;
+		await start!({ reason: "reload" }, ctx);
+		t.mock.timers.tick(50);
+		assert.equal(installs, 2, "reload replaces the header once");
+		if (!header!.render(width).length) await once(renders, "render", { signal: AbortSignal.timeout(2000) });
+		assert.match(header!.render(width).map(stripAnsi).join("\n"), /▸ Startup details/, "reload resets the disclosure");
+		assert.equal(intervals.mock.callCount(), 0, "fullscreen does not start the legacy animation");
+		assert.deepEqual(commands, ["gentle:banner", "gentle:toggle-rose", "gentle:toggle-text-logo", "gentle:banner-color"]);
+		if (savedLegacyBanner) assert.equal(readFileSync(bannerPath, "utf8"), legacyConfig);
+		else assert.throws(() => readFileSync(bannerPath), { code: "ENOENT" });
+	});
+}
+
 // Drive the real header factory; background git/home reads never run.
 for (const showRose of [false, true]) for (const showTextLogo of [false, true]) {
 	test(`startup art respects rose=${showRose}, logo=${showTextLogo} and cyan palette`, async (t) => {
@@ -267,8 +361,8 @@ for (const showRose of [false, true]) for (const showTextLogo of [false, true]) 
 			if (name === "session_shutdown") shutdown = fn;
 		}, registerCommand() {}, getCommands: () => [], getAllTools: () => [] } as unknown as ExtensionAPI);
 		const write = t.mock.method(process.stdout, "write", (text: string) => { writes.push(String(text)); return true; });
-		await start!({}, { hasUI: true, cwd: "/fixture", ui: { setHeader: (factory: Function) => {
-			header = factory({ requestRender() {} }, { fg: (_role: string, text: string) => text });
+		await start!({}, { hasUI: true, mode: "tui", cwd: "/fixture", ui: { setHeader: (factory: Function) => {
+			header = factory({ mode: "regular", requestRender() {} }, { fg: (_role: string, text: string) => text });
 		} } });
 		t.mock.timers.tick(200);
 		for (let i = 0; i < 5; i++) await Promise.resolve();

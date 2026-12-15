@@ -234,6 +234,28 @@ await test('the open inventory uses pane width and stays reachable when resized 
   assert.deepEqual(app.header.render(narrow), first);
 });
 
+await test('an end-anchored transcript keeps the expanded toggle and first details reachable', async (t) => {
+  const { root } = fixture(t);
+  const tools = Array.from({ length: 80 }, (_, index) => ({ name: `fixture-resource-tool-${index}` }));
+  const { header, terminal } = await start({ cwd: root }, { tools });
+  terminal.rows = 60;
+  const width = 127; // The normal sidebar shares the terminal width.
+  const closed = header.render(width);
+  const [x, y] = disclosure(closed);
+  assert.match(screen(closed), /Neko-pi/);
+  assert.deepEqual(mouse(header, closed, width, x, y, 'click'), { handled: true, render: true });
+  const open = header.render(width);
+  // Pi's native resources and warnings come after the header. In the packed
+  // 180×60 fixture only the end of the header fits above those rows.
+  const visibleStart = Math.max(0, open.length - 15);
+  const visible = open.slice(visibleStart);
+  assert.match(screen(visible), /▾ Startup details/);
+  assert.match(screen(visible), /model ID unavailable/);
+  const [openX, openY] = disclosure(visible);
+  assert.deepEqual(mouse(header, open, width, openX, openY + visibleStart, 'click'), { handled: true, render: true });
+  assert.deepEqual(header.render(width), closed);
+});
+
 await test('explicit extension load leaves noninteractive sessions alone', async (t) => {
   const { root } = fixture(t);
   const app = await start({ cwd: root, mode: 'rpc', hasUI: true });

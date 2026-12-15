@@ -8,6 +8,7 @@ import { resolveAnimationPolicy, type AnimationPolicy } from "../lib/animation-p
 import { PI_SUBCOMMANDS } from "../lib/gentle-shell-launcher.ts";
 import { gentlePiConfigHome } from "../lib/agent-home.ts";
 import { isChildSession } from "../lib/child-session.ts";
+import { createNekoStartupHeader, prepareNekoStartup } from "../lib/neko-startup/neko-startup.ts";
 
 
 import { BANNER_COLORS, DEFAULT_BANNER_CONFIG, type BannerColor, type BannerConfig } from "../lib/banner-config.ts";
@@ -686,9 +687,8 @@ export default function (pi: ExtensionAPI) {
     // Pi has already started its renderer. Let setHeader schedule the paint;
     // clearing stdout here would leave its previous-frame cache out of sync.
     const bannerConfig = await readBannerConfig();
-    const palette = BANNER_PALETTES[bannerConfig.color];
-    const roseBase = padLines(normalizeAscii(ROSE_LARGE_RAW));
-    const logoBase = padLines(TEXT_LOGO);
+    // Keep stroke preparation ahead of the first regular-mode frame: Pi does
+    // not expose the actual display mode until it invokes the header factory.
     void warmupLetterStrokes();
 
     let gitBranch = "Not a git repo";
@@ -706,13 +706,11 @@ export default function (pi: ExtensionAPI) {
       (t) => !["builtin", "sdk"].includes(t.sourceInfo.source),
     );
 
-    setTimeout(() => {
+    const statsTimers = [setTimeout(() => {
       readGitBranch(ctx.cwd)
         .then((branch) => { gitBranch = branch; })
         .finally(() => refreshStats());
-    }, 100);
-
-    setTimeout(() => {
+    }, 100), setTimeout(() => {
       (async () => {
         try {
           // Same global mcp.json Pi itself loads: <agentDir>/mcp.json, which
@@ -728,9 +726,7 @@ export default function (pi: ExtensionAPI) {
         }
         refreshStats();
       })();
-    }, 150);
-
-    setTimeout(() => {
+    }, 150), setTimeout(() => {
       (async () => {
         try {
           backgroundAgentsCount = await countBackgroundAgents();
@@ -749,7 +745,7 @@ export default function (pi: ExtensionAPI) {
         }
         refreshStats();
       })();
-    }, 200);
+    }, 200)];
 
     let tick = 0;
     let refreshStats = () => {};
@@ -762,6 +758,8 @@ export default function (pi: ExtensionAPI) {
     };
 
     const cleanup = () => {
+      clearTimeout(bootTimer);
+      for (const timer of statsTimers) clearTimeout(timer);
       refreshStats = () => {};
       if (state.timer) {
         clearInterval(state.timer);
@@ -778,8 +776,37 @@ export default function (pi: ExtensionAPI) {
     };
 
     disposeHeader = cleanup;
-    setTimeout(() => {
+    const bootTimer = setTimeout(() => {
       ctx.ui.setHeader((tui, theme) => {
+        // Both interactive displays use ctx.mode === "tui". Pi exposes the
+        // actual display mode here, without changing launcher or user settings.
+        if (tui.mode === "fullscreen") {
+          cleanup(); // No legacy stats, animation interval or resize listener.
+          let active = true;
+          let header: ReturnType<typeof createNekoStartupHeader> | undefined;
+          const visible = () => pickIntroMode(tui.terminal.rows, tui.terminal.columns) !== "skip";
+          const dispose = () => { active = false; header = undefined; };
+          disposeHeader = dispose;
+          void prepareNekoStartup(pi, ctx).then((snapshot) => {
+            if (!active) return;
+            header = createNekoStartupHeader(tui, snapshot, guideReminder);
+            tui.requestRender();
+          }).catch(dispose);
+          return {
+            render(width) {
+              if (visible()) return header?.render(width) ?? [];
+              header?.invalidate();
+              return [];
+            },
+            invalidate() { header?.invalidate(); },
+            handleMouse(event) { if (visible()) return header?.handleMouse(event); },
+            dispose,
+          };
+        }
+
+        const palette = BANNER_PALETTES[bannerConfig.color];
+        const roseBase = padLines(normalizeAscii(ROSE_LARGE_RAW));
+        const logoBase = padLines(TEXT_LOGO);
         if (state.timer) clearInterval(state.timer);
         headerCache = null;
 

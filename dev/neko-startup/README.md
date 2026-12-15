@@ -1,8 +1,10 @@
-# Neko Center Stage (personal opt-in)
+# Neko startup header
 
-This is an unshipped Pi extension for the `local/neko-startup-design` checkout. It replaces the startup header for an explicitly opted-in session, not the editor or the Gentle Shell launcher. The original Neko-pi frame is static; shorter or narrower terminals show a smaller rendering of that same frame, and very small terminals keep only the session summary. The summary describes startup; its branch/model/profile are not a live status bar.
+In this `develop` build, Gentle Shell's stock startup extension shows Neko and **Startup details** in fullscreen without extra flags or settings changes. The static frame adapts to the available width and height; the summary describes startup, not live session status. Regular mode still uses the classic header, and the banner commands still configure its rose, text logo, and color. Pi's separate startup listings and other extensions' notices are unchanged. If they fill the initial fullscreen viewport on a shorter terminal, scroll the transcript up to reach the header.
 
-## Launch without changing your normal setup
+## Optional checkout-only preview
+
+The unshipped adapter in this directory is for previewing the renderer in isolation. Normal Gentle Shell startup does not use it.
 
 1. Choose a separate Pi agent directory and a separate Gentle config directory outside this checkout. Do not use your regular `~/.pi/agent` or the paths used by your normal launcher. In the opt-in Pi directory's `settings.json`, set the following, using the absolute path to this checkout:
 
@@ -44,4 +46,4 @@ To stop opting in, start your normal Pi or Gentle Shell command as before. No re
 node --test dev/neko-startup/startup.test.mjs
 ```
 
-The original frame comes from `CAT_ANIM_FRAMES[0]` in the personal Neko-pi extension. `frame-zero.ts` keeps its ANSI artwork without importing the local animation module or reading the user's home at startup. The rest of the header uses the named colors from `design/system.md`, terminal cell spacing, and the terminal's configured monospace font. The native editor and footer retain Pi's own theme.
+The original frame comes from `CAT_ANIM_FRAMES[0]` in the personal Neko-pi extension. `lib/neko-startup/frame-zero.ts` ships the ANSI artwork without importing the local animation module. The rest of the header uses the named colors from `design/system.md`, terminal cell spacing, and the terminal's configured monospace font. The native editor and footer retain Pi's own theme.
