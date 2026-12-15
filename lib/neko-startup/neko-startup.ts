@@ -187,20 +187,7 @@ const isThemedDiagnostic = (child: Component): child is Text & { build(): string
   !('setExpanded' in child) && 'build' in child && typeof child.build === 'function' &&
   'stale' in child && typeof child.stale === 'boolean' && child.render !== Text.prototype.render;
 
-// The bundled Pi versions below render a plain document Container with header,
-// loaded resources, and chat as its three children. Only route a listing while
-// that very document is rendering the committed header. No prototype or TUI
-// global changes: the stock components and their expansion state stay in place.
-export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme, 'fg'>, startupUpdates = false) {
-  if ((VERSION !== '1.5.2' && VERSION !== '1.10.0') || !isViewportTUI(tui)) return;
-  const rendererChildren = tui.children;
-  const document = rendererChildren?.[0];
-  const stockRender = Container.prototype.render;
-  if (!(document instanceof Container) || document.render !== stockRender || Object.hasOwn(document, 'render') || !Object.isExtensible(document)) return;
-  const [headers, resources, chat] = document.children;
-  if (document.children.length !== 3 || !(headers instanceof Container && resources instanceof Container && chat instanceof Container) ||
-    headers.render !== stockRender || resources.render !== stockRender || !headers.children.includes(owner)) return;
-
+function captureNativeResources(resources: Container) {
   const children = [...resources.children];
   const names = ['[Context]', '[Skills]', '[Prompts]', '[Extensions]'];
   const sections: Component[] = [];
@@ -225,17 +212,34 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
   const warningTargets = warning && !('handleMouse' in warning) && targets.every((child, index) => child === children[index]) &&
     tail.length % 2 === 0 && tail.every((child, index) => !Object.hasOwn(child, 'render') && Object.isExtensible(child) &&
       (index % 2 === 0 ? isThemedDiagnostic(child) : child instanceof Spacer && child.render(1).length === 1)) ? tail : [];
-  if (!sections.length && !warningTargets.length && !startupUpdates) return;
+  return { children, sections, targets, warning: warningTargets.length ? warning : undefined, warningTargets };
+}
 
+// The bundled Pi versions below render a plain document Container with header,
+// loaded resources, and chat as its three children. Only route a listing while
+// that very document is rendering the committed header. No prototype or TUI
+// global changes: the stock components and their expansion state stay in place.
+export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme, 'fg'>, startupUpdates = false) {
+  if ((VERSION !== '1.5.2' && VERSION !== '1.10.0') || !isViewportTUI(tui)) return;
+  const rendererChildren = tui.children;
+  const document = rendererChildren?.[0];
+  const stockRender = Container.prototype.render;
+  if (!(document instanceof Container) || document.render !== stockRender || Object.hasOwn(document, 'render') || !Object.isExtensible(document)) return;
+  const [headers, resources, chat] = document.children;
+  if (document.children.length !== 3 || !(headers instanceof Container && resources instanceof Container && chat instanceof Container) ||
+    headers.render !== stockRender || resources.render !== stockRender || !headers.children.includes(owner)) return;
+
+  const initial = captureNativeResources(resources);
+  if (!initial || (!initial.sections.length && !initial.warningTargets.length && !startupUpdates)) return;
   let pass: { width: number; claimed: boolean; warnings?: Map<Component, string[]>; finishUpdates?: () => void } | undefined;
   let warningsOpen = true;
   let warningHit: (Hit & { pane: number; height: number }) | undefined;
   const label = () => `${warningsOpen ? '▾' : '▸'} Warnings`;
-  const paints = [...targets, ...warningTargets].map((child) => {
+  const paint = (child: Component, inventory: boolean, warning: Component | undefined) => {
     const original = child.render.bind(child);
     return { child, original, routed: (width: number) => {
       if (pass?.width !== width || !pass.claimed) return original(width);
-      if (targets.includes(child)) return [];
+      if (inventory) return [];
       const rows = pass.warnings?.get(child);
       if (!rows) return original(width);
       if (child !== warning) return warningsOpen ? rows : [];
@@ -245,13 +249,12 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
       warningHit = { x: indent.length, y: 0, width: visibleWidth(title), pane: width, height: lines.length };
       return lines;
     } };
-  });
-  const originals = sections.map((section) => paints.find(({ child }) => child === section)!.original);
-  const warningPaints = paints.slice(targets.length);
-  const live = () => tui.mode === 'fullscreen' && tui.children === rendererChildren && rendererChildren[0] === document &&
+  };
+  const documentLive = () => tui.mode === 'fullscreen' && tui.children === rendererChildren && rendererChildren[0] === document &&
     document.children.length === 3 && document.children[0] === headers && document.children[1] === resources && document.children[2] === chat &&
-    headers.render === stockRender && resources.render === stockRender && headers.children.includes(owner) &&
-    resources.children.length === children.length && children.every((child, index) => resources.children[index] === child);
+    headers.render === stockRender && resources.render === stockRender && headers.children.includes(owner);
+  const live = () => documentLive() && !!binding && resources.children.length === binding.children.length &&
+    binding.children.every((child, index) => resources.children[index] === child);
   const updates = startupUpdates ? nativeUpdateDisclosure(tui, chat, live, (label) => fg('accent', label)) : undefined;
   const handleWarning: NonNullable<Component['handleMouse']> = (event) => {
     if (!warningHit || !live() || event.width !== warningHit.pane || event.height !== warningHit.height || event.y !== warningHit.y ||
@@ -263,7 +266,15 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
       return { handled: true, render: true };
     }
   };
-  const warningRows = (width: number) => {
+  const bind = ({ children, sections, targets, warning, warningTargets }: NonNullable<ReturnType<typeof captureNativeResources>>) => {
+    const inventoryPaints = targets.map((child) => paint(child, true, warning));
+    const warningPaints = warningTargets.map((child) => paint(child, false, warning));
+    const originals = sections.map((section) => inventoryPaints.find(({ child }) => child === section)!.original);
+    if (warning) warning.handleMouse = handleWarning;
+    return { children, warning, warningPaints, paints: [...inventoryPaints, ...warningPaints], originals };
+  };
+  let binding: ReturnType<typeof bind> | undefined = bind(initial);
+  const warningRows = (width: number, { warning, warningPaints }: ReturnType<typeof bind>) => {
     if (!warning || warning.handleMouse !== handleWarning || !warningPaints.length) return;
     // If the active theme does not distinguish errors, there is no safe fold.
     const prefix = (role: 'error' | 'warning') => theme.fg(role, '\0').split('\0')[0];
@@ -288,7 +299,14 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
   const render = (width: number) => {
     if (pass) return stockRender.call(document, width);
     warningHit = undefined;
-    if (!live() || paints.some(({ child }) => Object.hasOwn(child, 'render') || !Object.isExtensible(child))) {
+    // Pi can populate the initially empty container after setHeader. Adopt its
+    // first populated snapshot only; later mutations still fall back to stock.
+    if (binding?.children.length === 0 && resources.children.length && documentLive()) {
+      const populated = captureNativeResources(resources);
+      binding = populated && bind(populated);
+    }
+    const paints = binding?.paints;
+    if (!live() || !paints || paints.some(({ child }) => Object.hasOwn(child, 'render') || !Object.isExtensible(child))) {
       updates?.reset();
       return stockRender.call(document, width);
     }
@@ -303,12 +321,12 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
       for (const { child, routed } of paints) if (child.render === routed) Reflect.deleteProperty(child, 'render');
     }
   };
-  if (warning && warningTargets.length) warning.handleMouse = handleWarning;
   document.render = render;
   return {
     claim(width: number): NativeRows | undefined {
-      if (pass?.width !== width || !live()) return;
-      pass.warnings = warningRows(width);
+      if (pass?.width !== width || !binding || !live()) return;
+      const { originals } = binding;
+      pass.warnings = warningRows(width, binding);
       pass.finishUpdates = updates?.prepare(width);
       pass.claimed = true;
       return originals.length ? (pane) => originals.flatMap((original) => original(pane)) : undefined;
@@ -316,6 +334,7 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
     dispose() {
       updates?.reset();
       if (document.render === render) Reflect.deleteProperty(document, 'render');
+      const warning = binding?.warning;
       if (warning?.handleMouse === handleWarning) Reflect.deleteProperty(warning, 'handleMouse');
     },
   };
