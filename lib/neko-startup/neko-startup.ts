@@ -10,14 +10,13 @@ import { sanitizeTerminalText } from '../terminal-theme.ts';
 import { COMPACT_FRAME, FRAME_ZERO } from './frame-zero.ts';
 import { nativeUpdateDisclosure } from './native-updates.ts';
 
-// design/system.md: --surface, --text, --text-muted, --accent, --accent-soft,
+// design/system.md: --text, --text-muted, --accent, --accent-soft,
 // --border and --info. Pi owns the editor and theme.
 const colors = {
-  surface: '32;22;30', text: '246;239;243', muted: '167;142;155',
+  text: '246;239;243', muted: '167;142;155',
   accent: '240;149;200', soft: '255;177;221', border: '52;34;48', info: '169;199;238',
 };
-const fg = (role: Exclude<keyof typeof colors, 'surface'>, text: string) => `\x1b[38;2;${colors[role]}m${text}\x1b[39m`;
-const surface = (text: string) => `\x1b[48;2;${colors.surface}m${text}\x1b[49m`;
+const fg = (role: keyof typeof colors, text: string) => `\x1b[38;2;${colors[role]}m${text}\x1b[39m`;
 const bold = (text: string) => `\x1b[1m${text}\x1b[22m`;
 const clean = (text: string) => sanitizeTerminalText(text.replace(/[\r\n\t]/g, ' '));
 const fit = (text: string, width: number) => truncateToWidth(text, width);
@@ -64,14 +63,6 @@ function item(label: string, value: string, accent = false) {
   return fg('muted', label) + ' ' + fg(accent ? 'soft' : 'text', value);
 }
 
-function titlebar(width: number) {
-  const name = bold(fg('text', 'el Gentleman'));
-  const version = fg('muted', `Startup snapshot · v${VERSION}`);
-  const gap = width - visibleWidth(name) - visibleWidth(version) - 4;
-  const text = gap >= 2 ? `  ${name}${' '.repeat(gap)}${version}  ` : fit(`${name}  ${fg('muted', `v${VERSION}`)}`, width);
-  return surface(text + ' '.repeat(width - visibleWidth(text)));
-}
-
 type NativeRows = (width: number) => string[];
 type Hit = { x: number; y: number; width: number };
 const paneWidth = (width: number) => Math.max(0, width - (width >= 16 ? 4 : 0));
@@ -115,7 +106,7 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
         interactive && sections[0].open ? wrap(sessionDetails, pane) : [],
         canShowInventory && sections[1].open ? (nativeRows ? nativeRows(pane) : wrap(previewInventory ?? [], pane)) : [],
       ];
-      const chrome = interactive ? 5 : 4; // Title, project, model, session toggle, inventory summary.
+      const chrome = interactive ? 4 : 3; // Project, model, session toggle, inventory summary.
       let bodyBudget = budget - chrome;
       const costs = details.map((lines) => lines.length ? 1 + Math.min(MAX_DETAIL_ROWS, lines.length) : 0);
       const reserve = costs[0] + costs[1];
@@ -124,7 +115,7 @@ export function createNekoStartupHeader(tui: TUI, { session, inventory, sessionD
       const frame = full ? FRAME_ZERO : compact ? COMPACT_FRAME : [];
       const artWidth = full ? originalWidth : compactWidth;
       const art = frame.map((line) => leftPad(width, artWidth) + line);
-      const lines = width <= 0 ? [] : [titlebar(width), ...(full ? [''] : []), ...art,
+      const lines = width <= 0 ? [] : [...(full ? [''] : []), ...art,
         ...(art.length ? [center(fg('muted', 'Neko-pi'), width)] : []),
         ...(full ? [''] : []),
         ...(art.length ? [content(fg('border', '─'.repeat(inner)))] : []),

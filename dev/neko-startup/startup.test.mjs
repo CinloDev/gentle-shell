@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { DefaultPackageManager, SettingsManager, VERSION } from '@earendil-works/pi-coding-agent';
+import { DefaultPackageManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences as plain, visibleWidth } from '@earendil-works/pi-tui';
 
 const load = async () => (await import('./neko-startup.ts')).default;
@@ -98,7 +98,7 @@ await test('native startup header centers static art and reports real project, s
   });
   assert.ok(Math.abs(Math.min(...bounds.map(([left]) => left)) + Math.max(...bounds.map(([, right]) => right)) - 179) <= 1);
   const visible = screen(lines);
-  assert.ok(visible.includes(`Startup snapshot · v${VERSION}`));
+  assert.doesNotMatch(visible, /el Gentleman|Startup snapshot/);
   assert.match(visible, /real-project\s+branch local\/real-branch/);
   assert.match(visible, /profile studio\s+model model-one\s+effort high/);
   assert.match(visible, /▸ Session details\s*▸ Inventory · 1 tool · 1 skill/);
