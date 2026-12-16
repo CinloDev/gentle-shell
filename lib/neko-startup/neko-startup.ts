@@ -234,7 +234,7 @@ export function routeNativeStartup(tui: TUI, owner: Component, theme: Pick<Theme
   const initial = captureNativeResources(resources);
   if (!initial || (!initial.sections.length && !initial.warningTargets.length && !startupUpdates && !newSession)) return;
   let pass: { width: number; claimed: boolean; warningPaint?: { anchor: Component; members: Set<Component>; rows: string[] }; finishUpdates?: () => void } | undefined;
-  let warningsOpen = true;
+  let warningsOpen = false;
   let warningOwner: Component | undefined;
   let warningHit: (Hit & { pane: number; height: number }) | undefined;
   const label = () => `${warningsOpen ? '▾' : '▸'} Warnings`;

@@ -360,7 +360,7 @@ for (const { savedLegacyBanner, lateResources } of [
 			assert.notEqual(y, -1, label);
 			const x = lines[y].search(/[▸▾]/u);
 			assert.deepEqual(header!.handleMouse?.({ type: "click", button: "left", x, y, screenX: x, screenY: y, width,
-				height: lines.findIndex((line) => line.includes("▾ Warnings")), shift: false, alt: false, ctrl: false }), { handled: true, render: true });
+				height: lines.findIndex((line) => /[▸▾] Warnings/.test(line)), shift: false, alt: false, ctrl: false }), { handled: true, render: true });
 			return painted();
 		};
 		if (lateResources) {
@@ -369,19 +369,16 @@ for (const { savedLegacyBanner, lateResources } of [
 			assert.doesNotMatch(empty, /▸ Inventory|\[Context\]|Warnings/);
 			populateResources();
 		}
-		const closed = painted();
-		assert.match(closed.join("\n"), /Neko-pi/);
-		assert.deepEqual(closed.filter((line) => /[▸▾]/u.test(line) && /details|Inventory|Updates:/.test(line)).map((line) => line.trim()),
-			["▸ Session details", "▸ Inventory · 0 tools · 1 skill"]);
-		assert.doesNotMatch(closed.join("\n"), /Startup details|fixture-skill|Gentle Shell ✿/);
+		const initial = painted();
+		assert.match(initial.join("\n"), /Neko-pi/);
+		assert.deepEqual(initial.filter((line) => /[▸▾]/u.test(line) && /details|Inventory|Warnings|Updates:/.test(line)).map((line) => line.trim()),
+			["▸ Session details", "▸ Inventory · 0 tools · 1 skill", "▸ Warnings"]);
+		assert.doesNotMatch(initial.join("\n"), /Startup details|fixture-skill|Gentle Shell ✿/);
+		assert.doesNotMatch(initial.join("\n"), /\[Skill warnings\]|collision/);
 		const nativeLabels = /\[(Context|Skills|Prompts|Extensions)\]/;
+		assert.doesNotMatch(initial.join("\n"), nativeLabels);
+		assert.equal(initial[initial.findIndex((line) => line.includes("▸ Warnings")) - 1].trim(), "Tip: run /gentle:guide for a guided tour of Gentle Shell");
 		const notice = /▾ Warnings\n\[Skill warnings\]\n  collision/;
-		assert.match(closed.join("\n"), notice);
-		const warningStart = closed.indexOf("[Skill warnings]");
-		assert.deepEqual(document.render(width).slice(warningStart, warningStart + nativeWarningRows.length), nativeWarningRows,
-			"the original styled rows and spacer are unchanged");
-		assert.doesNotMatch(closed.join("\n"), nativeLabels);
-		assert.equal(closed[closed.findIndex((line) => line.includes("▾ Warnings")) - 1].trim(), "Tip: run /gentle:guide for a guided tour of Gentle Shell");
 		const clickWarning = (lines: string[], marker: string) => {
 			const y = lines.findIndex((line) => line.includes(`${marker} Warnings`));
 			assert.notEqual(y, -1, marker);
@@ -390,17 +387,21 @@ for (const { savedLegacyBanner, lateResources } of [
 				shift: false, alt: false, ctrl: false })?.render);
 			return painted();
 		};
-		const folded = clickWarning(closed, "▾");
-		assert.match(folded.join("\n"), /▸ Warnings\nWarning: runtime notice/);
-		assert.doesNotMatch(folded.join("\n"), /\[Skill warnings\]|collision/);
+		assert.match(initial.join("\n"), /▸ Warnings\nWarning: runtime notice/);
+		const warningsOnly = clickWarning(initial, "▸");
+		assert.match(warningsOnly.join("\n"), notice);
+		const warningStart = warningsOnly.indexOf("[Skill warnings]");
+		assert.deepEqual(document.render(width).slice(warningStart, warningStart + nativeWarningRows.length), nativeWarningRows,
+			"the original styled rows and spacer are unchanged");
+		assert.deepEqual(clickWarning(warningsOnly, "▾"), initial);
 		mixed = true;
 		warning.invalidate?.();
 		assert.match(painted().join("\n"), /\[Skill warnings\]\n  collision\n  genuine error\n\nWarning: runtime notice/);
 		assert.doesNotMatch(painted().join("\n"), /[▸▾] Warnings/);
 		mixed = false;
 		warning.invalidate?.();
-		assert.deepEqual(clickWarning(painted(), "▸"), closed);
-		const sessionOnly = click(closed, "▸ Session details");
+		assert.deepEqual(clickWarning(painted(), "▸"), warningsOnly);
+		const sessionOnly = click(warningsOnly, "▸ Session details");
 		assert.ok(sessionOnly.some((line) => line.trim() === `path ${home}`));
 		assert.match(sessionOnly.join("\n"), /▾ Session details[\s\S]*▸ Inventory/);
 		assert.doesNotMatch(sessionOnly.join("\n"), nativeLabels);
@@ -424,8 +425,8 @@ for (const { savedLegacyBanner, lateResources } of [
 		}
 		assert.match(inventoryOnly.join("\n"), notice);
 		assert.doesNotMatch(inventoryOnly.join("\n"), /Context files|Skills \(\d+\)|Prompt templates|Commands \(\d+\)/);
-		assert.deepEqual(click(inventoryOnly, "▾ Inventory"), closed);
-		click(closed, "▸ Inventory"); // Preserve the existing resize and fallback checks with Inventory open.
+		assert.deepEqual(click(inventoryOnly, "▾ Inventory"), warningsOnly);
+		click(warningsOnly, "▸ Inventory"); // Preserve the existing resize and fallback checks with Inventory open.
 		assert.equal(Object.hasOwn(listing, "render"), false);
 		const updates = ["fixture-npm", "@fixture/package", "fixture-git"];
 		const appendUpdateNotice = () => nativeMode.showPackageUpdateNotification.call({ chatContainer: chat, ui: tui }, updates);
@@ -488,7 +489,10 @@ for (const { savedLegacyBanner, lateResources } of [
 		assert.equal(installs, 2, "reload replaces the header once");
 		if (!header!.render(width).length) await once(renders, "render", { signal: AbortSignal.timeout(2000) });
 		assert.match(painted().join("\n"), /▸ Session details[\s\S]*▸ Inventory/, "reload resets both disclosures");
-		assert.match(painted().join("\n"), notice, "reload leaves native warnings open");
+		const reloaded = painted();
+		assert.match(reloaded.join("\n"), /▸ Warnings\nWarning: runtime notice/, "reload restores the closed default");
+		assert.doesNotMatch(reloaded.join("\n"), /\[Skill warnings\]|collision/);
+		assert.match(clickWarning(reloaded, "▸").join("\n"), notice, "the original warnings are still available after reload");
 		assert.match(painted().join("\n"), /Package Updates Available[\s\S]*pi update --extensions/);
 		assert.doesNotMatch(painted().join("\n"), /\[Context\]|[▸▾] Updates:/);
 		assert.equal(Object.hasOwn(updateText, "handleMouse"), false);
